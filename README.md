@@ -82,9 +82,9 @@
 
 ---
 
-## 自行编译（Windows x64）
+## 一键编译与安装（Windows x64）
 
-无需安装 Visual Studio 或额外 .NET SDK，直接使用 Windows 系统自带的 `.NET Framework 4.x` 编译器（`csc.exe`）即可一键编译：
+无需安装 Visual Studio 或额外 .NET SDK，直接使用 Windows 系统自带的 `.NET Framework 4.x` 编译器即可一键完成编译、下载播放内核与创建桌面快捷方式：
 
 ```powershell
 git clone https://github.com/GeniusNefelibata/RIALTO.git
@@ -92,18 +92,22 @@ cd RIALTO
 .\build.ps1
 ```
 
-构建脚本会自动编译品牌图标生成器，渲染多尺寸 `icon.ico`（16px～256px），在当前目录输出 **`RIALTO.exe`**，并自动在**用户桌面生成「RIALTO」快捷方式**，放置 `libmpv-2.dll` 后即可直接在桌面双击启动。（如不需要生成桌面快捷方式，可运行 `.\build.ps1 -NoShortcut`。）
+运行 `.\build.ps1` 后会自动完成以下全部步骤：
+1. 编译品牌图标生成器并渲染多尺寸 `icon.ico`（16px～256px），输出 **`RIALTO.exe`**；
+2. 检测当前目录是否缺少播放内核，如未找到则自动从 [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases) 下载最新 Windows x64 版 **`libmpv-2.dll`** 并自动提取到位（已存在则跳过）；
+3. 自动在**用户桌面生成「RIALTO」快捷方式**，完成后直接双击桌面图标即可开看。
+
+> 可选参数：不需要桌面快捷方式可运行 `.\build.ps1 -NoShortcut`；离线构建跳过内核下载可运行 `.\build.ps1 -SkipMpv`。
 
 ---
 
-## 运行准备
+## 首次使用说明
 
-1. **获取播放内核 `libmpv-2.dll`**
-   - 前往 [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases) 下载 Windows x64 版本的 `mpv-dev-x86_64-*.7z`；
-   - 解压提取其中的 `libmpv-2.dll`，放在与 `RIALTO.exe` 相同的目录下。
-2. **首次启动与自动同步**
-   - 双击运行 `RIALTO.exe`，使用夸克或 115 App 扫码登录（或粘贴 Cookie）；
+1. **登录与自动同步**
+   - 双击桌面上的 **RIALTO** 图标启动，使用夸克或 115 App 扫码登录（或粘贴 Cookie）；
    - 在设置中勾选你的网盘影视文件夹，软件会自动扫描并后台同步全套海报、4K 剧照、透明片名 Logo 与演职人员信息。
+2. **如果自动下载内核失败（可选手动方式）**
+   - 若因网络环境或旧版 Windows 导致 `libmpv-2.dll` 自动提取失败，可手动前往 [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases) 下载 `mpv-dev-x86_64-*.7z`，解压其中的 `libmpv-2.dll` 放到与 `RIALTO.exe` 同一目录即可。
 3. **绿色便携存储**
    - 所有配置、片库索引、海报剧照缓存、字幕缓存与播放进度均保存在同级 `userdata/` 目录下，不写系统注册表，拷贝整个目录即可完整迁移。
 
