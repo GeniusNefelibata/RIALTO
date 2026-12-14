@@ -84,10 +84,10 @@
 
 ## 快速开始（Windows x64）
 
-### 方式一：直接下载开箱即用包（推荐普通用户）
+### 方式一：直接下载开箱即用包
 前往 [GitHub Releases](https://github.com/GeniusNefelibata/RIALTO/releases) 下载最新版 `RIALTO-Windows-x64-v*.zip`，解压到任意空间充足的目录（例如 `D:\RIALTO`），双击 **`RIALTO.exe`** 即可直接使用（已内置 `libmpv-2.dll` 播放内核）。
 
-### 方式二：源码一键编译与安装（推荐开发者）
+### 方式二：源码一键编译与安装
 
 无需安装 Visual Studio 或额外 .NET SDK，直接使用 Windows 系统自带的 `.NET Framework 4.x` 编译器即可一键完成编译、下载播放内核与创建桌面快捷方式：
 
