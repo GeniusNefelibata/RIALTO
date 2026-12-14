@@ -11,6 +11,9 @@
 ### 首页全景海报墙与继续观看
 ![RIALTO 首页全景海报墙](docs/preview-home.jpg)
 
+### 电影片库海报墙与多维筛选
+![RIALTO 电影片库海报墙](docs/preview-library.jpg)
+
 ### 影片详情、演职人员与 4K 片源信息
 ![RIALTO 影片详情页](docs/preview-detail.jpg)
 
