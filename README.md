@@ -87,21 +87,33 @@
 
 ## 快速开始（Windows x64）
 
-### 方式一：直接下载开箱即用包
-前往 [GitHub Releases](https://github.com/GeniusNefelibata/RIALTO/releases) 下载最新版 `RIALTO-Windows-x64-v*.zip`，解压到任意空间充足的目录（例如 `D:\RIALTO`），双击 **`RIALTO.exe`** 即可直接使用（已内置 `libmpv-2.dll` 播放内核）。
+### 方式一：PowerShell 一行命令安装（无需 Git / 无需配置环境）
 
-### 方式二：源码一键编译与安装
-
-无需安装 Visual Studio 或额外 .NET SDK，直接使用 Windows 系统自带的 `.NET Framework 4.x` 编译器即可一键完成编译、下载播放内核与创建桌面快捷方式：
+打开 Windows PowerShell，直接复制粘贴运行下面这一行即可自动下载最新版 `RIALTO`（已含 `libmpv-2.dll` 播放内核）、校验 SHA-256 完整性、解压安装并在**桌面自动生成「RIALTO」快捷方式**：
 
 ```powershell
-git clone https://github.com/GeniusNefelibata/RIALTO.git
+# 默认安装到 D:\RIALTO（若无 D 盘则安装到 %LOCALAPPDATA%\RIALTO）：
+irm https://raw.githubusercontent.com/GeniusNefelibata/RIALTO/main/install.ps1 | iex
+
+# 如需自定义安装目录（例如 E:\Apps\RIALTO）：
+$env:RIALTO_DIR='E:\Apps\RIALTO'; irm https://raw.githubusercontent.com/GeniusNefelibata/RIALTO/main/install.ps1 | iex
+```
+
+### 方式二：直接下载开箱即用包
+
+前往 [GitHub Releases](https://github.com/GeniusNefelibata/RIALTO/releases/latest) 下载 `RIALTO-Windows-x64-v*.zip`，解压到任意目录（例如 `D:\RIALTO`），双击 **`RIALTO.exe`** 即可直接使用（已内置 `libmpv-2.dll` 播放内核）。
+
+### 方式三：源码一键编译与安装
+
+无需安装 Visual Studio 或额外 .NET SDK，直接使用 Windows 系统自带的 `.NET Framework 4.x` 编译器即可编译（可通过 `git clone` 或在页面顶部点击 **Code → Download ZIP** 下载解压源码）：
+
+```powershell
 cd RIALTO
 
 # 默认安装到当前目录（自带 Bypass，避免 Windows 禁止运行本地脚本报错）：
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 
-# 或指定任意安装目录（推荐放到空间充足的非系统盘，例如 D:\RIALTO）：
+# 或指定任意安装目录（例如 D:\RIALTO）：
 powershell -ExecutionPolicy Bypass -File .\build.ps1 -InstallDir D:\RIALTO
 ```
 
