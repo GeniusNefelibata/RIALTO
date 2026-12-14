@@ -82,7 +82,12 @@
 
 ---
 
-## 一键编译与安装（Windows x64）
+## 快速开始（Windows x64）
+
+### 方式一：直接下载开箱即用包（推荐普通用户）
+前往 [GitHub Releases](https://github.com/GeniusNefelibata/RIALTO/releases) 下载最新版 `RIALTO-Windows-x64-v*.zip`，解压到任意空间充足的目录（例如 `D:\RIALTO`），双击 **`RIALTO.exe`** 即可直接使用（已内置 `libmpv-2.dll` 播放内核）。
+
+### 方式二：源码一键编译与安装（推荐开发者）
 
 无需安装 Visual Studio 或额外 .NET SDK，直接使用 Windows 系统自带的 `.NET Framework 4.x` 编译器即可一键完成编译、下载播放内核与创建桌面快捷方式：
 
@@ -90,19 +95,20 @@
 git clone https://github.com/GeniusNefelibata/RIALTO.git
 cd RIALTO
 
-# 默认安装到当前目录：
-.\build.ps1
+# 默认安装到当前目录（自带 Bypass，避免 Windows 禁止运行本地脚本报错）：
+powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 # 或指定任意安装目录（推荐放到空间充足的非系统盘，例如 D:\RIALTO）：
-.\build.ps1 -InstallDir D:\RIALTO
+powershell -ExecutionPolicy Bypass -File .\build.ps1 -InstallDir D:\RIALTO
 ```
 
-运行 `.\build.ps1` 后会自动完成以下全部步骤：
+运行后会自动完成以下全部步骤：
 1. 编译品牌图标生成器并渲染多尺寸 `icon.ico`（16px～256px），将 **`RIALTO.exe`** 输出到当前目录（或 `-InstallDir` 指定的目录）；
 2. 自动检测目标目录是否缺少播放内核，如未找到则自动从 [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases) 下载最新 Windows x64 版 **`libmpv-2.dll`** 并提取到位（已存在则跳过）；
 3. 自动在**用户桌面生成「RIALTO」快捷方式**并指向安装位置，完成后直接双击桌面图标即可开看。
 
 > 可选参数：`-InstallDir <路径>` 指定安装目录；`-NoShortcut` 跳过桌面快捷方式创建；`-SkipMpv` 离线构建跳过内核下载。
+> 如果系统已允许运行脚本，也可以直接简写为 `.\build.ps1` 或 `.\build.ps1 -InstallDir D:\RIALTO`。
 
 ---
 
