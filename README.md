@@ -17,6 +17,9 @@
 ### 影片详情、演职人员与 4K 片源信息
 ![RIALTO 影片详情页](docs/preview-detail.jpg)
 
+### 剧集分季选集与单集剧照简介
+![RIALTO 剧集选集页](docs/preview-episodes.jpg)
+
 ---
 
 ## 核心特性
