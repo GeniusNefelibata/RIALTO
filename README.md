@@ -103,7 +103,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -InstallDir D:\RIALTO
 ```
 
 运行后会自动完成以下全部步骤：
-1. 编译品牌图标生成器并渲染多尺寸 `icon.ico`（16px～256px），将 **`RIALTO.exe`** 输出到当前目录（或 `-InstallDir` 指定的目录）；
+1. 自动编译并将 **`RIALTO.exe`** 输出到当前目录（或 `-InstallDir` 指定的目录）；
 2. 自动检测目标目录是否缺少播放内核，如未找到则自动从 [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases) 下载最新 Windows x64 版 **`libmpv-2.dll`** 并提取到位（已存在则跳过）；
 3. 自动在**用户桌面生成「RIALTO」快捷方式**并指向安装位置，完成后直接双击桌面图标即可开看。
 
