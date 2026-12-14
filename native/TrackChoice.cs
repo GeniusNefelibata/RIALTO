@@ -1,0 +1,181 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
+
+namespace Rialto
+{
+    // A preference describes content, never the track index in a particular file.
+    internal static class TrackChoice
+    {
+        static readonly Regex EpisodeTag = new Regex(
+            @"(?:s(?<s>\d{1,3})[\s._-]*ep?|第\s*(?<s>\d+)\s*季[\s._-]*第?|(?<!\d)(?<s>\d{1,2})x|(?<![a-z])e(?:pisode|p)?|第)\s*(?<e>\d{1,4})(?!\d)",RegexOptions.IgnoreCase);
+        static readonly Regex BareNumber = new Regex(@"^\s*0*(?<e>\d{1,3})(?:[._ -]|$)");
+        static readonly Regex FolderSeasonTag = new Regex(@"(?:Season\s*|第\s*|(?<![a-z])S0?)(?<s>\d{1,2})\s*(?:季|\b)", RegexOptions.IgnoreCase);
+        static bool Has(string value,string pattern) { return Regex.IsMatch(value,pattern); }
+
+        static int ParseCnSeason(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return 0;
+            var m = FolderSeasonTag.Match(path);
+            int s;
+            if (m.Success && int.TryParse(m.Groups["s"].Value, out s) && s > 0) return s;
+            var cn = Regex.Match(path, @"第\s*([一二三四五六七八九十]+)\s*季");
+            if (cn.Success)
+            {
+                string map = "一二三四五六七八九十";
+                string v = cn.Groups[1].Value;
+                if (v.Length == 1) { int idx = map.IndexOf(v[0]); if (idx >= 0) return idx + 1; }
+            }
+            return 0;
+        }
+
+        internal static int EpisodeRankTrack(MediaItem item, MediaFile file, SubtitleTrack sub)
+        {
+            if (sub == null) return 0;
+            int r = EpisodeRank(item, file, sub.Name);
+            if (r > 0 || item == null || file == null || item.Kind != "tv" || !file.Episode.HasValue || string.IsNullOrEmpty(sub.Path))
+                return r;
+            var m = EpisodeTag.Match(sub.Name ?? "");
+            if (!m.Success) m = BareNumber.Match(sub.Name ?? "");
+            int ep;
+            if (!m.Success || !int.TryParse(m.Groups["e"].Value, out ep) || ep != file.Episode.Value) return 0;
+            int season = file.Season ?? item.Season ?? 1;
+            int pathSeason = ParseCnSeason(sub.Path);
+            return pathSeason == season ? 2 : 0;
+        }
+
+        internal static int EpisodeRank(MediaItem item,MediaFile file,string name)
+        {
+            if (file==null || item==null) return 0;
+            if (item.Kind!="tv") return 1;
+            if (!file.Episode.HasValue) return 0;
+            var m=EpisodeTag.Match(name??"");
+            if (!m.Success) m=BareNumber.Match(name??"");
+            int ep,s;
+            if (!m.Success || !int.TryParse(m.Groups["e"].Value,out ep) || ep!=file.Episode.Value) return 0;
+            int season=file.Season??item.Season??1;
+            if (int.TryParse(m.Groups["s"].Value,out s)) return s==season?2:0;
+            return item.Files.Any(f=>(f.Season??item.Season??1)!=season)?0:1;
+        }
+
+        internal static string Language(MpvTrackInfo t)
+        {
+            var tag=(t.Lang??"").Trim().ToLowerInvariant().Replace('_','-');
+            string name=(t.Title??"").ToLowerInvariant();
+            
+            string words=" "+Regex.Replace(name+" "+tag,@"[^a-z0-9]+"," ")+" ";
+            bool simplified=Has(name,"简体|簡體|简中|簡中|简英|英简|简双|简繁") || Has(words," (chs|sc|hans|simplified|gb2312|zh cn) ");
+            bool traditional=Has(name,"繁體|繁体|繁中|繁英|英繁|繁双") || Has(words," (cht|tc|hant|traditional|big5|zh tw|zh hk) ");
+            bool chinese=simplified || traditional || Has(name,"中文|汉语|漢語|国语|國語|普通话|普通話|华语") ||
+                Has(words," (chi|zho|zh|cmn|chinese|mandarin) ");
+            bool english=Has(name,"英语|英文|英語") || Has(words," (en|eng|english) ");
+            if (t.Type=="sub" && (Has(name,"中英|英中|双语|雙語|简英|英简|繁英|英繁|简双|繁双|简体双语|bilingual") || tag=="dual" || (chinese && english)))
+                return traditional && !simplified?"dual-t":"dual";
+            if (t.Type=="audio" && (Has(name,"粤语|粵語|粤配") || Has(words," (yue|cantonese) ")))return "yue";
+            if (t.Type=="sub" && simplified)return "hans";
+            if (t.Type=="sub" && traditional)return "hant";
+            if (chinese)return "zh";
+            if (english)return "en";
+            if (Has(name,"日语|日文|日語") || Has(words," (ja|jpn|japanese) "))return "ja";
+            if (Has(name,"韩语|韓語|韩文") || Has(words," (ko|kor|korean) "))return "ko";
+            var code=tag.Split('-')[0];
+            switch(code){
+                case "fra":case "fre":return "fr";
+                case "deu":case "ger":return "de";
+                case "spa":return "es";
+                case "ita":return "it";
+                case "rus":return "ru";
+                case "und":case "mul":return "";
+                default:return code;
+            }
+        }
+
+        static string Role(MpvTrackInfo t)
+        {
+            var n=(t.Title??"").ToLowerInvariant();
+            if(t.Commentary || Has(n,"commentary|评论音轨|評論音軌|导评|導評|解说|解說|讲评"))return "comment";
+            if(t.Descriptive || Has(n,@"audio description|descriptive|口述影像|视障|視障"))return "description";
+            if(t.Type=="sub" && (t.Forced || Has(n,@"\bforced\b|强制|強制|仅标识")))return "forced";
+            if(t.Type=="sub" && Has(n,@"\bsdh\b|听障|聽障"))return "sdh";
+            return "main";
+        }
+        internal static bool Original(MpvTrackInfo t)
+        {
+            return t.Original || Has((t.Title??"").ToLowerInvariant(),@"\boriginal\b|原声|原聲|原音");
+        }
+        static string Signature(MpvTrackInfo t)
+        {
+            var n=Regex.Replace((t.Title??"").ToLowerInvariant(),@"[\s._\d-]+","").Trim();
+            return n.Length==0?"":AppStore.Sha1Short(n);
+        }
+        internal static string Remember(MpvTrackInfo t)
+        {
+            return string.Join("|",Language(t),Role(t),Signature(t),t.Codec??"",Original(t)?"orig":"",t.External?"external":"embedded");
+        }
+        internal static MpvTrackInfo Cloud(SubtitleTrack sub)
+        {
+            string hint = "";
+            if (sub != null && !string.IsNullOrEmpty(sub.Path))
+            {
+                string p = sub.Path.ToLowerInvariant();
+                if (Has(p, "双语|雙語|中英|英中|简英|英简|繁英|英繁|bilingual")) hint = "dual";
+                else if (Has(p, "简中|简体|簡體")) hint = "zh-cn";
+                else if (Has(p, "繁中|繁体|繁體")) hint = "zh-tw";
+                else if (Has(p, "中文|中字|国语")) hint = "zh";
+            }
+            return new MpvTrackInfo { Type="sub",Title=sub.Name,Lang=hint,External=true,Codec=sub.Ext };
+        }
+        static int DefaultRank(string lang)
+        {
+            switch(lang){
+                case "hans":return 78;
+                case "dual":return 74;
+                case "zh":return 70;
+                case "hant":return 63;
+                case "dual-t":return 62;
+                case "en":return 32;
+                default:return 12;
+            }
+        }
+        internal static int Rank(MpvTrackInfo t,string preference)
+        {
+            string lang=Language(t), role=Role(t);
+            string[] parts=(preference??"").Split('|');
+            string wanted=parts[0], wantedRole=parts.Length>1?parts[1]:"main";
+            bool audio=t.Type=="audio";
+            bool exact=parts.Length>2 && parts[2]!="" && parts[2]==Signature(t);
+            if(role!=wantedRole && role!="main" && role!="sdh")return -1;
+            if(audio && role!=wantedRole)return -1;
+            bool match=wanted=="orig"?Original(t):wanted!=""?lang==wanted:exact;
+            if (wanted=="dual" && lang=="dual-t")match=true;
+            if (audio && !match)return -1;
+            int score=match?200:audio?0:(t.External && lang==""?65:DefaultRank(lang));
+            if (match && role==wantedRole)score+=30;
+            if (match && Original(t))score+=3;
+            if (match && exact)score+=18;
+            if (match && parts.Length>3 && parts[3]==t.Codec)score+=5;
+            if (match && parts.Length>4 && parts[4]=="orig" && Original(t))score+=10;
+            if (match && parts.Length>5 && parts[5]==(t.External?"external":"embedded"))score+=8;
+            if (lang=="dual-t")score-=3;
+            if (role=="sdh" && wantedRole!="sdh")score-=6;
+            if (t.Selected)score++;
+            return score;
+        }
+        internal static SubtitleTrack PickCloud(List<SubtitleTrack> candidates, MediaItem item, MediaFile file, string pref, int best)
+        {
+            return candidates.Select(s=>new { Sub=s, Fit=EpisodeRankTrack(item,file,s) })
+                .Where(c=>c.Fit>0).Select(c=>new { c.Sub,c.Fit,Score=Rank(Cloud(c.Sub),pref) })
+                .Where(c=>c.Score>best).OrderByDescending(c=>c.Score).ThenByDescending(c=>c.Fit)
+                .ThenByDescending(c=>c.Sub.Provider==file.Provider).ThenByDescending(c=>c.Sub.IsDefault)
+                .Select(c=>c.Sub).FirstOrDefault();
+        }
+
+        internal static MpvTrackInfo Pick(IEnumerable<MpvTrackInfo> tracks,string type,string pref)
+        {
+            return tracks.Where(t=>t.Type==type && !t.External)
+                .Select(t=>new { Track=t, Score=Rank(t,pref) }).Where(x=>x.Score>=0)
+                .OrderByDescending(x=>x.Score).Select(x=>x.Track).FirstOrDefault();
+        }
+    }
+}

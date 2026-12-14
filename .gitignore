@@ -1,0 +1,23 @@
+# Build outputs
+*.exe
+*.dll
+*.pdb
+*.ico
+*.png
+!docs/*.png
+*.g.resources
+
+# Runtime user data & local models
+userdata/
+engine/
+*.log
+*.jit
+
+# Temporary test/check directories
+checks-*/
+bin/
+obj/
+.vs/
+.vscode/
+.DS_Store
+Thumbs.db
