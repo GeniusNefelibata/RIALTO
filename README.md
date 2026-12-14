@@ -89,15 +89,20 @@
 ```powershell
 git clone https://github.com/GeniusNefelibata/RIALTO.git
 cd RIALTO
+
+# 默认安装到当前目录：
 .\build.ps1
+
+# 或指定任意安装目录（推荐放到空间充足的非系统盘，例如 D:\RIALTO）：
+.\build.ps1 -InstallDir D:\RIALTO
 ```
 
 运行 `.\build.ps1` 后会自动完成以下全部步骤：
-1. 编译品牌图标生成器并渲染多尺寸 `icon.ico`（16px～256px），输出 **`RIALTO.exe`**；
-2. 检测当前目录是否缺少播放内核，如未找到则自动从 [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases) 下载最新 Windows x64 版 **`libmpv-2.dll`** 并自动提取到位（已存在则跳过）；
-3. 自动在**用户桌面生成「RIALTO」快捷方式**，完成后直接双击桌面图标即可开看。
+1. 编译品牌图标生成器并渲染多尺寸 `icon.ico`（16px～256px），将 **`RIALTO.exe`** 输出到当前目录（或 `-InstallDir` 指定的目录）；
+2. 自动检测目标目录是否缺少播放内核，如未找到则自动从 [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases) 下载最新 Windows x64 版 **`libmpv-2.dll`** 并提取到位（已存在则跳过）；
+3. 自动在**用户桌面生成「RIALTO」快捷方式**并指向安装位置，完成后直接双击桌面图标即可开看。
 
-> 可选参数：不需要桌面快捷方式可运行 `.\build.ps1 -NoShortcut`；离线构建跳过内核下载可运行 `.\build.ps1 -SkipMpv`。
+> 可选参数：`-InstallDir <路径>` 指定安装目录；`-NoShortcut` 跳过桌面快捷方式创建；`-SkipMpv` 离线构建跳过内核下载。
 
 ---
 

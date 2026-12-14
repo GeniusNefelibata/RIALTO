@@ -1,12 +1,19 @@
 ﻿param(
     [string]$Source = 'native',
     [string]$Dest = 'RIALTO.exe',
+    [string]$InstallDir = '',
     [switch]$NoShortcut,
     [switch]$SkipMpv
 )
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 $fw = "$env:windir\Microsoft.NET\Framework64\v4.0.30319"
+
+if (-not [string]::IsNullOrWhiteSpace($InstallDir)) {
+    New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+    $resolvedInstall = (Resolve-Path -LiteralPath $InstallDir).Path
+    $Dest = Join-Path $resolvedInstall 'RIALTO.exe'
+}
 
 & "$fw\csc.exe" /nologo /target:exe /platform:x64 /codepage:65001 "/lib:$fw\WPF" /r:PresentationFramework.dll,PresentationCore.dll,WindowsBase.dll,System.Xaml.dll /out:BrandBuild.exe BrandBuild.cs "$Source\RialtoBrand.cs"
 if ($LASTEXITCODE) { throw 'brand compile failed' }
@@ -18,12 +25,19 @@ $files = Get-ChildItem -LiteralPath $Source -Filter *.cs -File | Sort-Object Nam
 & "$fw\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /utf8output /codepage:65001 "/out:$Dest" "/lib:$fw" "/lib:$fw\WPF" /r:PresentationFramework.dll,PresentationCore.dll,WindowsBase.dll,System.Xaml.dll,System.Net.Http.dll,System.Numerics.dll,System.Web.Extensions.dll,System.IO.Compression.dll,System.IO.Compression.FileSystem.dll /win32icon:icon.ico $files
 if ($LASTEXITCODE) { throw 'compile failed' }
 
+Remove-Item -LiteralPath 'BrandBuild.exe','icon24.png' -Force -ErrorAction SilentlyContinue
+
 $exePath = (Resolve-Path -LiteralPath $Dest).Path
 $workDir = Split-Path -Parent $exePath
 Write-Host "Build complete: $exePath"
 
-# Auto-fetch libmpv-2.dll if missing
+# Auto-fetch libmpv-2.dll into target directory if missing
 $mpvDll = Join-Path $workDir 'libmpv-2.dll'
+$localMpv = Join-Path $PSScriptRoot 'libmpv-2.dll'
+if (-not (Test-Path -LiteralPath $mpvDll) -and (Test-Path -LiteralPath $localMpv) -and ($localMpv -ne $mpvDll)) {
+    Copy-Item -LiteralPath $localMpv -Destination $mpvDll -Force
+}
+
 if (-not $SkipMpv -and -not (Test-Path -LiteralPath $mpvDll)) {
     Write-Host 'libmpv-2.dll not found. Downloading latest Windows x64 libmpv from GitHub...'
     $tmpRoot = Join-Path ([IO.Path]::GetTempPath()) ("rialto-mpv-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
