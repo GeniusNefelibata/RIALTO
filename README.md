@@ -64,13 +64,18 @@
 
 ## 支持格式
 
-| 类别 | 支持范围 |
-| --- | --- |
-| **主流单文件封装** | `.mkv`、`.mp4`、`.m2ts`、`.ts`、`.mov`、`.avi`、`.m4v`、`.wmv`、`.flv`、`.webm`、`.rmvb`、`.mpg`、`.mpeg`、`.vob` |
-| **高画质原盘形态** | **4K UHD REMUX（单文件 `.mkv` / `.m2ts`）完美支持**；展开的 `BDMV` / `VIDEO_TS` 文件夹原盘自动折叠并播放最大主视频正片（不支持蓝光交互菜单、多段无缝拼接分片原盘与 `.iso` 光盘镜像） |
-| **视频与色彩规格** | H.265 / HEVC (8/10-bit)、H.264 / AVC、AV1、VP9、MPEG-2、VC-1；SDR / HDR10 / HDR10+ / HLG / Dolby Vision |
-| **音轨格式** | TrueHD Atmos、DTS-HD MA、DTS:X、EAC3 (DDP)、AC3、FLAC、AAC 等多音轨切换 |
-| **字幕格式** | 内封：PGS、ASS/SSA、SRT、VobSub；外挂与本地拖入：`.ass`、`.ssa`、`.srt`、`.vtt` |
+- **主流单文件封装**
+  `.mkv` `.mp4` `.m2ts` `.ts` `.mov` `.avi` `.m4v` `.wmv` `.flv` `.webm` `.rmvb` `.mpg` `.mpeg` `.vob`
+- **高画质电影原盘**
+  - **4K UHD REMUX（单文件 `.mkv` / `.m2ts`）**：完美支持，画质与音轨无损直出；
+  - **展开的 `BDMV` / `VIDEO_TS` 文件夹原盘**：自动折叠杂项并锁定体积最大的主视频正片播放；
+  - *暂不支持*：蓝光交互菜单、多段无缝拼接分片原盘，以及 `.iso` 光盘镜像文件。
+- **视频与色彩规格**
+  H.265 / HEVC (8/10-bit)、H.264 / AVC、AV1、VP9、MPEG-2、VC-1；支持 SDR / HDR10 / HDR10+ / HLG / Dolby Vision（杜比视界）。
+- **音轨格式**
+  TrueHD Atmos、DTS-HD MA、DTS:X、EAC3 (DDP)、AC3、FLAC、AAC 等多音轨无缝切换。
+- **字幕格式**
+  内封支持 PGS 蓝光图形字幕、ASS / SSA、SRT、VobSub；网盘外挂与本地拖入支持 `.ass` `.ssa` `.srt` `.vtt`。
 
 ---
 
