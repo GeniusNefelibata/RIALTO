@@ -87,58 +87,34 @@
 
 ## 快速开始（Windows x64）
 
-### 方式一：PowerShell 一行命令安装（无需 Git / 无需配置环境）
+### 方式一：PowerShell 一行命令安装
 
-打开 Windows PowerShell，直接复制粘贴运行下面这一行即可自动下载最新版 `RIALTO`（已含 `libmpv-2.dll` 播放内核）、校验 SHA-256 完整性、解压安装并在**桌面自动生成「RIALTO」快捷方式**：
+无需 Git 或任何前置环境，打开 Windows PowerShell 复制运行下面一行，即可自动下载最新成品包（内置 `libmpv-2.dll`）、校验 SHA-256、解压并在桌面创建 **RIALTO** 快捷方式：
 
 ```powershell
 # 默认安装到 D:\RIALTO（若无 D 盘则安装到 %LOCALAPPDATA%\RIALTO）：
 irm https://raw.githubusercontent.com/GeniusNefelibata/RIALTO/main/install.ps1 | iex
 
-# 如需自定义安装目录（例如 E:\Apps\RIALTO）：
+# 自定义安装目录（例如 E:\Apps\RIALTO）：
 $env:RIALTO_DIR='E:\Apps\RIALTO'; irm https://raw.githubusercontent.com/GeniusNefelibata/RIALTO/main/install.ps1 | iex
 ```
 
-### 方式二：直接下载开箱即用包
+### 方式二：手动下载免编译压缩包
 
-前往 [GitHub Releases](https://github.com/GeniusNefelibata/RIALTO/releases/latest) 下载 `RIALTO-Windows-x64-v*.zip`，解压到任意目录（例如 `D:\RIALTO`），双击 **`RIALTO.exe`** 即可直接使用（已内置 `libmpv-2.dll` 播放内核）。
-
-### 方式三：源码一键编译与安装
-
-无需安装 Visual Studio 或额外 .NET SDK，直接使用 Windows 系统自带的 `.NET Framework 4.x` 编译器即可编译（可通过 `git clone` 或在页面顶部点击 **Code → Download ZIP** 下载解压源码）：
-
-```powershell
-cd RIALTO
-
-# 默认安装到当前目录（自带 Bypass，避免 Windows 禁止运行本地脚本报错）：
-powershell -ExecutionPolicy Bypass -File .\build.ps1
-
-# 或指定任意安装目录（例如 D:\RIALTO）：
-powershell -ExecutionPolicy Bypass -File .\build.ps1 -InstallDir D:\RIALTO
-```
-
-运行后会自动完成以下全部步骤：
-1. 自动编译并将 **`RIALTO.exe`** 输出到当前目录（或 `-InstallDir` 指定的目录）；
-2. 自动检测目标目录是否缺少播放内核，如未找到则自动从 [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases) 下载最新 Windows x64 版 **`libmpv-2.dll`** 并提取到位（已存在则跳过）；
-3. 自动在**用户桌面生成「RIALTO」快捷方式**并指向安装位置，完成后直接双击桌面图标即可开看。
-
-> 可选参数：`-InstallDir <路径>` 指定安装目录；`-NoShortcut` 跳过桌面快捷方式创建；`-SkipMpv` 离线构建跳过内核下载。
-> 如果系统已允许运行脚本，也可以直接简写为 `.\build.ps1` 或 `.\build.ps1 -InstallDir D:\RIALTO`。
+前往 [GitHub Releases](https://github.com/GeniusNefelibata/RIALTO/releases/latest) 下载 `RIALTO-Windows-x64-v*.zip`，解压到任意目录（例如 `D:\RIALTO`），直接双击 **`RIALTO.exe`** 即可运行（已内置 `libmpv-2.dll`）。
 
 ---
 
 ## 首次使用说明
 
 1. **登录与自动同步**
-   - 双击桌面上的 **RIALTO** 图标启动，使用夸克或 115 App 扫码登录（或粘贴 Cookie）；
-   - 在设置中勾选你的网盘影视文件夹，软件会自动扫描并后台同步全套海报、4K 剧照、透明片名 Logo 与演职人员信息。
+   - 启动 RIALTO 后，使用夸克或 115 App 扫码登录（或粘贴 Cookie）；
+   - 在设置中勾选网盘影视目录，软件会自动扫描并后台同步全套海报、4K 剧照、透明片名 Logo 与演职人员信息。
 2. **关于 4K 横版背景剧照与透明英文片名 Logo 的网络说明**
    - 竖版海报、中文片名、评分与剧情简介均支持国内直连自动获取；
    - **4K 横版背景剧照**与**透明英文片名 Logo** 来源于 TMDB（`themoviedb.org`），需处于可访问 TMDB 的网络环境；
    - 如同步完成后长时间显示「正在匹配影片素材…」或未加载横版背景 / 透明 Logo，请开启代理软件的「**系统代理**」或「**TUN 模式**」，然后点击软件右上角头像 →「**素材管理**」→「**补全缺失素材**」，即可自动补齐并永久本地缓存（缓存完成后日常看片无需代理）。
-3. **如果自动下载内核失败（可选手动方式）**
-   - 若因网络环境或旧版 Windows 导致 `libmpv-2.dll` 自动提取失败，可手动前往 [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases) 下载 `mpv-dev-x86_64-*.7z`，解压其中的 `libmpv-2.dll` 放到与 `RIALTO.exe` 同一目录即可。
-4. **绿色便携存储**
+3. **绿色便携存储**
    - 所有配置、片库索引、海报剧照缓存、字幕缓存与播放进度均保存在同级 `userdata/` 目录下，不写系统注册表，拷贝整个目录即可完整迁移。
 
 ---
