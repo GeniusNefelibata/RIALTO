@@ -10,22 +10,60 @@ namespace Rialto
     {
         static readonly Regex EpisodeTag = new Regex(
             @"(?:s(?<s>\d{1,3})[\s._-]*ep?|第\s*(?<s>\d+)\s*季[\s._-]*第?|(?<!\d)(?<s>\d{1,2})x|(?<![a-z])e(?:pisode|p)?|第)\s*(?<e>\d{1,4})(?!\d)",RegexOptions.IgnoreCase);
-        static readonly Regex BareNumber = new Regex(@"^\s*0*(?<e>\d{1,3})(?:[._ -]|$)");
-        static readonly Regex FolderSeasonTag = new Regex(@"(?:Season\s*|第\s*|(?<![a-z])S0?)(?<s>\d{1,2})\s*(?:季|\b)", RegexOptions.IgnoreCase);
+        static readonly Regex BareNumber = new Regex(@"^\s*0*(?<e>\d{1,3})(?:[._ \-集话話]|$)");
+        static readonly Regex FolderSeasonTag = new Regex(@"(?:Season\s*|第\s*|(?<![a-z])S0?)(?<s>\d{1,2})(?!\s*[-~～]\s*(?:S?0?\d|第))\s*(?:季|(?![a-z0-9]))", RegexOptions.IgnoreCase);
         static bool Has(string value,string pattern) { return Regex.IsMatch(value,pattern); }
+
+        static int ParseCnNumeral(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return 0;
+            const string map = "一二三四五六七八九";
+            if (raw == "十") return 10;
+            int tenIdx = raw.IndexOf('十');
+            if (tenIdx >= 0)
+            {
+                int tens = 1;
+                if (tenIdx > 0)
+                {
+                    char c = raw[0];
+                    tens = c == '两' ? 2 : (map.IndexOf(c) + 1);
+                    if (tens <= 0) return 0;
+                }
+                int ones = 0;
+                if (tenIdx + 1 < raw.Length)
+                {
+                    char c = raw[tenIdx + 1];
+                    ones = c == '两' ? 2 : (map.IndexOf(c) + 1);
+                    if (ones <= 0) return 0;
+                }
+                return tens * 10 + ones;
+            }
+            if (raw.Length == 1)
+            {
+                if (raw[0] == '两') return 2;
+                int idx = map.IndexOf(raw[0]);
+                if (idx >= 0) return idx + 1;
+            }
+            return 0;
+        }
 
         static int ParseCnSeason(string path)
         {
             if (string.IsNullOrEmpty(path)) return 0;
-            var m = FolderSeasonTag.Match(path);
-            int s;
-            if (m.Success && int.TryParse(m.Groups["s"].Value, out s) && s > 0) return s;
-            var cn = Regex.Match(path, @"第\s*([一二三四五六七八九十]+)\s*季");
-            if (cn.Success)
+            var segs = path.Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries);
+            // Walk directory segments from innermost to outermost so an outer bundle like `S01-S08` never shadows `第7季`
+            for (int i = segs.Length - 2; i >= 0; i--)
             {
-                string map = "一二三四五六七八九十";
-                string v = cn.Groups[1].Value;
-                if (v.Length == 1) { int idx = map.IndexOf(v[0]); if (idx >= 0) return idx + 1; }
+                string seg = segs[i];
+                var m = FolderSeasonTag.Match(seg);
+                int s;
+                if (m.Success && int.TryParse(m.Groups["s"].Value, out s) && s > 0) return s;
+                var cn = Regex.Match(seg, @"第\s*([一二两三四五六七八九十]+)\s*季");
+                if (cn.Success)
+                {
+                    int val = ParseCnNumeral(cn.Groups[1].Value);
+                    if (val > 0) return val;
+                }
             }
             return 0;
         }
@@ -67,10 +105,10 @@ namespace Rialto
             string words=" "+Regex.Replace(name+" "+tag,@"[^a-z0-9]+"," ")+" ";
             bool simplified=Has(name,"简体|簡體|简中|簡中|简英|英简|简双|简繁") || Has(words," (chs|sc|hans|simplified|gb2312|zh cn) ");
             bool traditional=Has(name,"繁體|繁体|繁中|繁英|英繁|繁双") || Has(words," (cht|tc|hant|traditional|big5|zh tw|zh hk) ");
-            bool chinese=simplified || traditional || Has(name,"中文|汉语|漢語|国语|國語|普通话|普通話|华语") ||
+            bool chinese=simplified || traditional || Has(name,"中文|中字|汉语|漢語|国语|國語|普通话|普通話|华语") ||
                 Has(words," (chi|zho|zh|cmn|chinese|mandarin) ");
             bool english=Has(name,"英语|英文|英語") || Has(words," (en|eng|english) ");
-            if (t.Type=="sub" && (Has(name,"中英|英中|双语|雙語|简英|英简|繁英|英繁|简双|繁双|简体双语|bilingual") || tag=="dual" || (chinese && english)))
+            if (t.Type=="sub" && (Has(name,"中英|英中|双语|雙語|双字|雙字|简英|英简|繁英|英繁|简双|繁双|简体双语|bilingual") || tag=="dual" || (chinese && english)))
                 return traditional && !simplified?"dual-t":"dual";
             if (t.Type=="audio" && (Has(name,"粤语|粵語|粤配") || Has(words," (yue|cantonese) ")))return "yue";
             if (t.Type=="sub" && simplified)return "hans";
@@ -115,16 +153,19 @@ namespace Rialto
         }
         internal static MpvTrackInfo Cloud(SubtitleTrack sub)
         {
+            var probe = new MpvTrackInfo { Type="sub",Title=sub != null ? sub.Name : "",Lang="",External=true,Codec=sub != null ? sub.Ext : "" };
             string hint = "";
-            if (sub != null && !string.IsNullOrEmpty(sub.Path))
+            // Only infer language hint from folder path when the subtitle filename itself carries no explicit language tag
+            if (sub != null && !string.IsNullOrEmpty(sub.Path) && string.IsNullOrEmpty(Language(probe)))
             {
                 string p = sub.Path.ToLowerInvariant();
-                if (Has(p, "双语|雙語|中英|英中|简英|英简|繁英|英繁|bilingual")) hint = "dual";
+                if (Has(p, "双语|雙語|中英|英中|双字|雙字|简英|英简|繁英|英繁|bilingual")) hint = "dual";
                 else if (Has(p, "简中|简体|簡體")) hint = "zh-cn";
                 else if (Has(p, "繁中|繁体|繁體")) hint = "zh-tw";
                 else if (Has(p, "中文|中字|国语")) hint = "zh";
             }
-            return new MpvTrackInfo { Type="sub",Title=sub.Name,Lang=hint,External=true,Codec=sub.Ext };
+            probe.Lang = hint;
+            return probe;
         }
         static int DefaultRank(string lang)
         {

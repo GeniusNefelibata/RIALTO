@@ -2476,7 +2476,7 @@ namespace Rialto
             }
 
             // 3. Load local subtitle file button
-            AddPopupItem("+ 加载本地字幕文件…", "SRT / ASS / VTT", false, delegate
+            AddPopupItem("+ 加载本地字幕文件…", "SRT / ASS / VTT / SUP", false, delegate
             {
                 ClosePopups();
                 PickLocalSubtitle();
@@ -2517,7 +2517,7 @@ namespace Rialto
 
             _popupContent.Children.Add(new TextBlock
             {
-                Text = "提示：也可以直接把本地 .ass / .srt 字幕文件拖进播放画面",
+                Text = "提示：也可以直接把本地 .ass / .srt / .sup 字幕文件拖进播放画面",
                 FontSize = 11,
                 Foreground = CinemaTheme.Muted2Brush,
                 TextWrapping = TextWrapping.Wrap,
@@ -2570,7 +2570,7 @@ namespace Rialto
             var dlg = new OpenFileDialog
             {
                 Title = "选择字幕文件",
-                Filter = "字幕文件 (*.ass;*.ssa;*.srt;*.vtt)|*.ass;*.ssa;*.srt;*.vtt|所有文件 (*.*)|*.*"
+                Filter = "字幕文件 (*.ass;*.ssa;*.srt;*.vtt;*.sup)|*.ass;*.ssa;*.srt;*.vtt;*.sup|所有文件 (*.*)|*.*"
             };
             if (dlg.ShowDialog(this) == true && File.Exists(dlg.FileName))
             {

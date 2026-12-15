@@ -260,16 +260,23 @@ namespace Rialto
             return ".srt";
         }
 
+        private static bool IsBinarySubtitleExt(string ext)
+        {
+            return string.Equals(ext, ".sup", StringComparison.OrdinalIgnoreCase);
+        }
+
         public string SaveSubtitleUtf8(string fid, string fileName, byte[] rawBytes)
         {
             TryMkdir(SubDir);
             string ext = SafeSubtitleExt(fileName);
             string dest = Path.Combine(SubDir, Sha1Short(fid, 16) + ext);
-            string text = DecodeSubtitleBytes(rawBytes);
+            bool binary = IsBinarySubtitleExt(ext);
+            string text = binary ? null : DecodeSubtitleBytes(rawBytes);
             lock (_lock)
             {
                 string tmp = dest + "." + Guid.NewGuid().ToString("N").Substring(0, 6) + ".tmp";
-                File.WriteAllText(tmp, text, new UTF8Encoding(true));
+                if (binary) File.WriteAllBytes(tmp, rawBytes ?? new byte[0]);
+                else File.WriteAllText(tmp, text, new UTF8Encoding(true));
                 try
                 {
                     if (File.Exists(dest)) File.Replace(tmp, dest, null, true);
@@ -289,6 +296,7 @@ namespace Rialto
             string ext = SafeSubtitleExt(fileName);
             string dest = Path.Combine(SubDir, Sha1Short(fid, 16) + ext);
             if (!File.Exists(dest)) return null;
+            if (IsBinarySubtitleExt(ext)) return dest;
             lock (_lock)
             {
                 try

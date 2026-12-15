@@ -9,6 +9,8 @@ using System.Windows.Media;
 [assembly: System.Reflection.AssemblyDescription("RIALTO · 私人影院")]
 [assembly: System.Reflection.AssemblyCompany("Nefelibata")]
 [assembly: System.Reflection.AssemblyCopyright("Copyright © 2026 Nefelibata")]
+[assembly: System.Reflection.AssemblyVersion("1.0.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.0.1.0")]
 
 namespace Rialto
 {

@@ -21,8 +21,12 @@ namespace Rialto
 
         private static readonly HashSet<string> SubExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            ".ass", ".ssa", ".srt", ".vtt"
+            ".ass", ".ssa", ".srt", ".vtt", ".sup"
         };
+
+        private static readonly Regex SubFolderHintRe = new Regex(
+            @"(字幕|外挂|双语|简英|繁英|中英|简中|繁中|简体|繁体|中字|subs?|subtitles?|captions?|ass|srt|pgs|chs|cht|bilingual)",
+            RegexOptions.IgnoreCase);
 
         private static readonly Regex ExtraNoiseRe = new Regex(
             @"(\b(sample|trailer|teaser|featurette|behind[._\-\s]*the[._\-\s]*scenes?|deleted[._\-\s]*scenes?|making[._\-\s]*of|bonus|extras?|promo|interview|ncop|nced|creditless)\b|预告片?|先导片?|花絮|彩蛋|幕后|制作特辑|访谈|宣传片|片花|试看|样片|菜单|片头|片尾|广告|防走失|加群|公众号|关注|扫码|免责声明)",
@@ -1042,6 +1046,41 @@ namespace Rialto
             return idx >= 0 ? dirPath.Substring(idx + 1) : dirPath;
         }
 
+        private static string GetLogicalMediaDir(string path, out bool isDiscLayout)
+        {
+            isDiscLayout = false;
+            if (string.IsNullOrEmpty(path)) return "/";
+            string lp = path.ToLowerInvariant();
+            int bi = lp.IndexOf("/bdmv/", StringComparison.Ordinal);
+            if (bi >= 0)
+            {
+                isDiscLayout = true;
+                return bi > 0 ? path.Substring(0, bi) : "/";
+            }
+            int vi = lp.IndexOf("/video_ts/", StringComparison.Ordinal);
+            if (vi >= 0)
+            {
+                isDiscLayout = true;
+                return vi > 0 ? path.Substring(0, vi) : "/";
+            }
+            return GetParentDir(path);
+        }
+
+        private static bool IsSharedContainerFolder(string folderName)
+        {
+            string s = (folderName ?? "").Trim();
+            if (s.Length == 0) return true;
+            return GenericDirRe.IsMatch(s) || CollectionBundleRe.IsMatch(s) || MovieCollectionDirRe.IsMatch(s);
+        }
+
+        private static bool IsSeasonOrWrapperFolder(string folderName)
+        {
+            string s = (folderName ?? "").Trim();
+            if (s.Length == 0) return false;
+            if (SeasonDirRe.IsMatch(s) || IsTechnicalOrEditionOnly(s)) return true;
+            return Regex.IsMatch(s, @"(?:第\s*(?:\d{1,2}|[一二两三四五六七八九十]+)\s*季|[Ss]eason\s*0?\d{1,2}|(?:^|[\s._\-\[])[Ss]0?\d{1,2}(?:$|[\s._\-\]]))");
+        }
+
         private static List<string> Tokens(string name)
         {
             string clean = SafeGetFileNameWithoutExtension(name).ToLowerInvariant();
@@ -1062,7 +1101,7 @@ namespace Rialto
             foreach (var t in a) if (b.Contains(t)) hit++;
             if (hit == 0) return 0;
             int score = (int)Math.Round(100.0 * hit / a.Count);
-            if (Regex.IsMatch(subName ?? "", @"(chs|chi|zh|双语|简中|中文|字幕)", RegexOptions.IgnoreCase)) score += 15;
+            if (Regex.IsMatch(subName ?? "", @"(chs|chi|zh|双语|简中|中文|字幕|中字)", RegexOptions.IgnoreCase)) score += 15;
             return score;
         }
 
@@ -1071,6 +1110,8 @@ namespace Rialto
             if (subs == null || subs.Count == 0) return;
             var byDir = new Dictionary<string, List<QuarkFileEntry>>(StringComparer.OrdinalIgnoreCase);
             var byChildOf = new Dictionary<string, List<QuarkFileEntry>>(StringComparer.OrdinalIgnoreCase);
+            var byGrandChildOf = new Dictionary<string, List<QuarkFileEntry>>(StringComparer.OrdinalIgnoreCase);
+
             foreach (var s in subs)
             {
                 string sProv = string.IsNullOrEmpty(s.Provider) ? "quark" : s.Provider;
@@ -1084,50 +1125,137 @@ namespace Rialto
                 }
                 list.Add(s);
 
-                // Also index subtitles placed in a dedicated subfolder (e.g. Season 6/外挂双语字幕/*.ass or Subs/*.srt)
+                // Index 1-level subtitle subfolders (e.g. Season 6/外挂双语字幕/*.ass or MovieDir/Subs/*.srt)
                 if (subDir != "/")
                 {
-                    string parentOfSubDir = sProv + ":" + GetParentDir(subDir);
+                    string parent1 = GetParentDir(subDir);
+                    string p1Key = sProv + ":" + parent1;
                     List<QuarkFileEntry> childList;
-                    if (!byChildOf.TryGetValue(parentOfSubDir, out childList))
+                    if (!byChildOf.TryGetValue(p1Key, out childList))
                     {
                         childList = new List<QuarkFileEntry>();
-                        byChildOf[parentOfSubDir] = childList;
+                        byChildOf[p1Key] = childList;
                     }
                     childList.Add(s);
+
+                    // Index 2-level nested subtitle subfolders (e.g. Series/外挂字幕/S01/*.ass or Season 1/Subs/CHS/*.ass)
+                    if (parent1 != "/")
+                    {
+                        string parent2 = GetParentDir(parent1);
+                        string p2Key = sProv + ":" + parent2;
+                        List<QuarkFileEntry> grandList;
+                        if (!byGrandChildOf.TryGetValue(p2Key, out grandList))
+                        {
+                            grandList = new List<QuarkFileEntry>();
+                            byGrandChildOf[p2Key] = grandList;
+                        }
+                        grandList.Add(s);
+                    }
                 }
             }
 
-            // Count how many distinct media items live in each folder so shared root folders don't attach unrelated subtitles
-            var dirItemCount = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            // Count how many distinct media items live anywhere inside each directory's subtree.
+            // A directory with subtreeItemCount == 1 is exclusively owned by a single movie/series.
+            var subtreeItemCount = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             foreach (var item in items)
             {
-                var ownDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var ancDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var f in item.Files)
                 {
                     string fProv = string.IsNullOrEmpty(f.Provider) ? "quark" : f.Provider;
-                    ownDirs.Add(fProv + ":" + GetParentDir(f.Path));
+                    string cur = GetParentDir(f.Path);
+                    while (!string.IsNullOrEmpty(cur))
+                    {
+                        ancDirs.Add(fProv + ":" + cur);
+                        if (cur == "/") break;
+                        cur = GetParentDir(cur);
+                    }
                 }
-                foreach (var dk in ownDirs)
+                foreach (var dk in ancDirs)
                 {
                     int cnt;
-                    dirItemCount.TryGetValue(dk, out cnt);
-                    dirItemCount[dk] = cnt + 1;
+                    subtreeItemCount.TryGetValue(dk, out cnt);
+                    subtreeItemCount[dk] = cnt + 1;
                 }
             }
 
             foreach (var item in items)
             {
-                var dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                var ownVideoDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                // Anchor directories owned by this item (video dir, BDMV/VIDEO_TS disc root & movie wrapper, TV series root)
+                var anchorDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var looseParentDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var discMatchNames = new List<string>();
+
                 foreach (var f in item.Files)
                 {
                     string fProv = string.IsNullOrEmpty(f.Provider) ? "quark" : f.Provider;
-                    string d = GetParentDir(f.Path);
-                    string ownKey = fProv + ":" + d;
-                    ownVideoDirs.Add(ownKey);
-                    dirs.Add(ownKey);
-                    if (d != "/") dirs.Add(fProv + ":" + GetParentDir(d));
+                    bool isDisc;
+                    string rawDir = GetParentDir(f.Path);
+                    string logicalDir = GetLogicalMediaDir(f.Path, out isDisc);
+
+                    anchorDirs.Add(fProv + ":" + rawDir);
+                    anchorDirs.Add(fProv + ":" + logicalDir);
+
+                    if (isDisc)
+                    {
+                        string discLeaf = GetLeafName(logicalDir);
+                        if (!string.IsNullOrEmpty(discLeaf)) discMatchNames.Add(discLeaf);
+                        // For Blu-ray/DVD discs placed inside a per-movie wrapper folder (e.g. `死神来了3 (2006)/Final.Destination.3.../BDMV/STREAM/00000.m2ts`),
+                        // include the wrapper folder as an anchor when it is not a shared root/collection directory.
+                        if (logicalDir != "/")
+                        {
+                            string wrapDir = GetParentDir(logicalDir);
+                            string wrapKey = fProv + ":" + wrapDir;
+                            int wrapSubCnt = 0;
+                            subtreeItemCount.TryGetValue(wrapKey, out wrapSubCnt);
+                            if (wrapDir != "/" && wrapSubCnt == 1 && !IsSharedContainerFolder(GetLeafName(wrapDir)))
+                                anchorDirs.Add(wrapKey);
+                            else if (wrapDir != "/")
+                                looseParentDirs.Add(wrapKey);
+                        }
+                    }
+                    else if (item.Kind == "tv")
+                    {
+                        // Climb through season/edition wrapper folders up to the series root (max 3 levels), stopping before shared roots.
+                        string cur = logicalDir;
+                        for (int depth = 0; depth < 3 && cur != "/"; depth++)
+                        {
+                            string curLeaf = GetLeafName(cur);
+                            string parent = GetParentDir(cur);
+                            if (parent == "/") break;
+                            string parentLeaf = GetLeafName(parent);
+                            string parentKey = fProv + ":" + parent;
+                            int parentSubCnt = 0;
+                            subtreeItemCount.TryGetValue(parentKey, out parentSubCnt);
+                            if (parentSubCnt == 1 && !IsSharedContainerFolder(parentLeaf))
+                            {
+                                anchorDirs.Add(parentKey);
+                                cur = parent;
+                                if (!IsSeasonOrWrapperFolder(curLeaf)) break;
+                            }
+                            else
+                            {
+                                looseParentDirs.Add(parentKey);
+                                break;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        // Non-disc movie: if placed inside an edition-only subfolder (e.g. `Movie/4K/movie.mkv`), climb once to movie folder;
+                        // otherwise only allow filename-matched loose subtitles in the parent folder (never cross-movie child folders).
+                        if (logicalDir != "/")
+                        {
+                            string parent = GetParentDir(logicalDir);
+                            string parentKey = fProv + ":" + parent;
+                            int parentSubCnt = 0;
+                            subtreeItemCount.TryGetValue(parentKey, out parentSubCnt);
+                            if (parent != "/" && parentSubCnt == 1 && IsTechnicalOrEditionOnly(GetLeafName(logicalDir)) && !IsSharedContainerFolder(GetLeafName(parent)))
+                                anchorDirs.Add(parentKey);
+                            else if (parent != "/")
+                                looseParentDirs.Add(parentKey);
+                        }
+                    }
                 }
 
                 var cands = new List<Tuple<QuarkFileEntry, int>>();
@@ -1141,44 +1269,98 @@ namespace Rialto
                         int sc = MatchScore(f.Name, s.Name);
                         if (sc > best) best = sc;
                     }
+                    if (best == 0 && discMatchNames.Count > 0)
+                    {
+                        foreach (var dn in discMatchNames)
+                        {
+                            int sc = MatchScore(dn, s.Name);
+                            if (sc > best) best = sc;
+                        }
+                        if (best == 0 && !string.IsNullOrEmpty(item.Title))
+                            best = MatchScore(item.Title, s.Name);
+                    }
                     if (best == 0 && !exclusiveDir) return;
                     cands.Add(Tuple.Create(s, best));
                 };
 
-                foreach (var dk in dirs)
+                foreach (var dk in anchorDirs)
                 {
-                    List<QuarkFileEntry> list;
-                    int itemsInDir = 0;
-                    dirItemCount.TryGetValue(dk, out itemsInDir);
-                    bool exclusiveDir = (itemsInDir == 1);
+                    int subItems = 0;
+                    subtreeItemCount.TryGetValue(dk, out subItems);
+                    bool exclusiveDir = (subItems == 1);
 
+                    // 1. Subtitles directly in this anchor directory
+                    List<QuarkFileEntry> list;
                     if (byDir.TryGetValue(dk, out list))
                     {
                         foreach (var s in list) consider(s, exclusiveDir);
                     }
 
-                    // Check child subtitle subfolders (e.g. 外挂双语字幕/, 字幕/, Subs/) under this video's folder or series root
+                    // 2. Subtitles in 1-level child subtitle subfolders (e.g. Season 6/外挂双语字幕/*.ass or MovieDir/Subs/*.srt)
                     List<QuarkFileEntry> childSubs;
                     if (byChildOf.TryGetValue(dk, out childSubs))
                     {
                         foreach (var s in childSubs)
                         {
                             string sProv = string.IsNullOrEmpty(s.Provider) ? "quark" : s.Provider;
-                            string sDirKey = sProv + ":" + GetParentDir(s.Path);
-                            int subDirItems = 0;
-                            dirItemCount.TryGetValue(sDirKey, out subDirItems);
-                            // Skip child folders that belong to other distinct media items
-                            if (subDirItems > 0 && !ownVideoDirs.Contains(sDirKey)) continue;
-                            bool subExclusive = exclusiveDir || ownVideoDirs.Contains(dk);
-                            consider(s, subExclusive);
+                            string sDir = GetParentDir(s.Path);
+                            string sDirKey = sProv + ":" + sDir;
+                            int childSubItems = 0;
+                            subtreeItemCount.TryGetValue(sDirKey, out childSubItems);
+                            // Never steal subtitles from a child directory containing another distinct media item
+                            if (childSubItems > 0 && !anchorDirs.Contains(sDirKey)) continue;
+                            if (exclusiveDir)
+                            {
+                                consider(s, true);
+                            }
+                            else if (childSubItems == 0 && SubFolderHintRe.IsMatch(GetLeafName(sDir)))
+                            {
+                                // Shared directory with a dedicated `Subs/` folder: allow only filename-matched subtitles
+                                consider(s, false);
+                            }
+                        }
+                    }
+
+                    // 3. Subtitles in 2-level nested subtitle subfolders inside an exclusive anchor directory
+                    //    (e.g. SeriesRoot/外挂字幕/Season 1/01.ass or Season 1/Subs/CHS/01.ass)
+                    List<QuarkFileEntry> grandSubs;
+                    if (exclusiveDir && byGrandChildOf.TryGetValue(dk, out grandSubs))
+                    {
+                        foreach (var s in grandSubs)
+                        {
+                            string sProv = string.IsNullOrEmpty(s.Provider) ? "quark" : s.Provider;
+                            string sDir = GetParentDir(s.Path);
+                            string midDir = GetParentDir(sDir);
+                            string midKey = sProv + ":" + midDir;
+                            string sDirKey = sProv + ":" + sDir;
+                            int midSubItems = 0, sSubItems = 0;
+                            subtreeItemCount.TryGetValue(midKey, out midSubItems);
+                            subtreeItemCount.TryGetValue(sDirKey, out sSubItems);
+                            if (midSubItems > 0 || sSubItems > 0) continue;
+                            if (SubFolderHintRe.IsMatch(GetLeafName(midDir)) || SubFolderHintRe.IsMatch(GetLeafName(sDir)))
+                            {
+                                consider(s, true);
+                            }
                         }
                     }
                 }
+
+                // 4. Shared parent directory fallback: ONLY direct filename-matched subtitles (never sibling movie folders!)
+                foreach (var pk in looseParentDirs)
+                {
+                    if (anchorDirs.Contains(pk)) continue;
+                    List<QuarkFileEntry> list;
+                    if (byDir.TryGetValue(pk, out list))
+                    {
+                        foreach (var s in list) consider(s, false);
+                    }
+                }
+
                 if (cands.Count == 0) continue;
                 cands.Sort(delegate(Tuple<QuarkFileEntry, int> x, Tuple<QuarkFileEntry, int> y) { return y.Item2.CompareTo(x.Item2); });
 
                 item.Subtitles.Clear();
-                int cap = item.Kind == "tv" ? Math.Max(400, item.Files.Count * 2) : 16;
+                int cap = item.Kind == "tv" ? Math.Max(400, item.Files.Count * 4) : 16;
                 int take = Math.Min(cap, cands.Count);
                 for (int i = 0; i < take; i++)
                 {

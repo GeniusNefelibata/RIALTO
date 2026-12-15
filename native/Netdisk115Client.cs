@@ -917,7 +917,7 @@ namespace Rialto
                 {
                     if (!res.IsSuccessStatusCode) throw new Exception("115 字幕下载失败 HTTP " + (int)res.StatusCode);
                     byte[] bytes = await res.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
-                    string saved = _store.SaveSubtitleUtf8("115_" + sub.Fid, sub.Name, bytes);
+                    string saved = _store.SaveSubtitleUtf8("115_" + pc, sub.Name, bytes);
                     sub.LocalPath = saved;
                     return saved;
                 }

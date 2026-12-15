@@ -46,7 +46,7 @@ namespace Rialto
 
     public static class UpdateService
     {
-        public const string CurrentVersion = "1.0.0";
+        public const string CurrentVersion = "1.0.1";
         public const string RepoOwner = "GeniusNefelibata";
         public const string RepoName = "RIALTO";
         public const string RepoUrl = "https://github.com/GeniusNefelibata/RIALTO";
