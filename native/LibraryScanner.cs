@@ -22,6 +22,7 @@ namespace Rialto
             public int CacheHits;
             public int ApiCalls;
             public int PrunedDirs;
+            public int FailedDirs;
             public long LastEmitMs;
         }
 
@@ -79,10 +80,15 @@ namespace Rialto
 
         public async Task StartScanAsync(List<ScanRoot> roots = null, bool forceFull = false)
         {
-            if (State.Running) return;
+            CancellationTokenSource localCts;
+            lock (_ctsLock)
+            {
+                if (State.Running) return;
+                State = new ScanProgressState { Running = true, Phase = "scanning", Message = forceFull ? "正在全量连接网盘…" : "正在极速增量同步网盘…" };
+                localCts = new CancellationTokenSource();
+                _cts = localCts;
+            }
             var sw = Stopwatch.StartNew();
-            var localCts = new CancellationTokenSource();
-            lock (_ctsLock) { _cts = localCts; }
             var ct = localCts.Token;
 
             List<ScanRoot> useRoots;
@@ -101,7 +107,6 @@ namespace Rialto
                     useRoots.Add(new ScanRoot { Provider = "quark", Fid = "0", Name = "全部文件", Path = "/" });
             }
 
-            State = new ScanProgressState { Running = true, Phase = "scanning", Message = forceFull ? "正在全量连接网盘…" : "正在极速增量同步网盘…" };
             Emit();
 
             var quarkSem = new SemaphoreSlim(6, 6);
@@ -133,6 +138,16 @@ namespace Rialto
                         visited, videos, subs, listLock, stats, ct).ConfigureAwait(false);
                 }
 
+                if (stats.FailedDirs > 0)
+                {
+                    State.Running = false;
+                    State.Phase = "error";
+                    State.Message = "同步中断：有 " + stats.FailedDirs + " 个网盘目录读取失败，已保留原片库，请稍后重试";
+                    _store.Log("Scan aborted without replacing library: FailedDirs=" + stats.FailedDirs);
+                    Emit();
+                    return;
+                }
+
                 // Persist fresh directory cache for future sub-second incremental syncs
                 _store.SaveDirCache(new Dictionary<string, CachedDirEntry>(newDirCache, StringComparer.OrdinalIgnoreCase));
 
@@ -158,6 +173,30 @@ namespace Rialto
                             if (!string.IsNullOrEmpty(of.Fid)) oldLockedByFid[of.Fid] = old;
                     }
                 }
+                // Count how many distinct newly-grouped items reference each previously locked item.
+                // If an old multi-file movie stayed intact (refCount <= 1), always preserve its ManualLocked state;
+                // only guard with IsMetaConsistentWithLocal when a mis-merged legacy container is split across 2+ new items.
+                var lockedRefCount = new Dictionary<MediaItem, int>();
+                foreach (var item in grouped)
+                {
+                    var touched = new HashSet<MediaItem>();
+                    if (item.Files != null)
+                    {
+                        foreach (var nf in item.Files)
+                        {
+                            MediaItem cand;
+                            if (!string.IsNullOrEmpty(nf.Fid) && oldLockedByFid.TryGetValue(nf.Fid, out cand))
+                                touched.Add(cand);
+                        }
+                    }
+                    foreach (var cand in touched)
+                    {
+                        int c;
+                        lockedRefCount.TryGetValue(cand, out c);
+                        lockedRefCount[cand] = c + 1;
+                    }
+                }
+
                 var claimedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var item in grouped)
                 {
@@ -169,9 +208,9 @@ namespace Rialto
                             MediaItem cand;
                             if (!string.IsNullOrEmpty(nf.Fid) && oldLockedByFid.TryGetValue(nf.Fid, out cand))
                             {
-                                // Only inherit a multi-file movie ManualLock if the metadata actually matches this item
-                                // (prevents an old mis-merged container lock from poisoning split-out unrelated movies)
-                                bool safeMovieLock = cand.Kind == "tv" || cand.Files.Count <= 1
+                                int refs = 0;
+                                lockedRefCount.TryGetValue(cand, out refs);
+                                bool safeMovieLock = cand.Kind == "tv" || cand.Files.Count <= 1 || refs <= 1
                                     || (cand.Meta != null && MetadataService.IsMetaConsistentWithLocal(item, cand.Meta));
                                 if (safeMovieLock)
                                 {
@@ -186,7 +225,9 @@ namespace Rialto
                         MediaItem byKeyCand;
                         if (oldByKey.TryGetValue(item.Key, out byKeyCand))
                         {
-                            bool safeKeyLock = !byKeyCand.ManualLocked || byKeyCand.Kind == "tv" || byKeyCand.Files.Count <= 1
+                            int refs = 0;
+                            lockedRefCount.TryGetValue(byKeyCand, out refs);
+                            bool safeKeyLock = !byKeyCand.ManualLocked || byKeyCand.Kind == "tv" || byKeyCand.Files.Count <= 1 || refs <= 1
                                 || (byKeyCand.Meta != null && MetadataService.IsMetaConsistentWithLocal(item, byKeyCand.Meta));
                             if (safeKeyLock) prev = byKeyCand;
                         }
@@ -615,6 +656,11 @@ namespace Rialto
                 if (!string.IsNullOrEmpty(src.Cover)) target.Cover = src.Cover;
                 if (!string.IsNullOrEmpty(src.CoverRemote)) target.CoverRemote = src.CoverRemote;
             }
+            else if (!target.ManualLocked && src.ManualLocked && !string.IsNullOrEmpty(src.Cover))
+            {
+                target.Cover = src.Cover;
+                if (!string.IsNullOrEmpty(src.CoverRemote)) target.CoverRemote = src.CoverRemote;
+            }
             if (string.IsNullOrEmpty(target.AltTitle) && !string.IsNullOrEmpty(src.AltTitle))
                 target.AltTitle = src.AltTitle;
 
@@ -663,7 +709,7 @@ namespace Rialto
                     target.Year = src.Year;
             }
 
-            if (src.ManualLocked)
+            if (src.ManualLocked && !target.ManualLocked)
             {
                 target.ManualLocked = true;
                 if (!string.IsNullOrWhiteSpace(src.Title)) target.Title = src.Title;
@@ -789,10 +835,14 @@ namespace Rialto
             catch (OperationCanceledException)
             {
                 if (ct.IsCancellationRequested) throw;
+                Interlocked.Increment(ref stats.FailedDirs);
+                _store.Log("WalkDir timeout [" + provider + "] " + prefix);
                 return;
             }
-            catch
+            catch (Exception ex)
             {
+                Interlocked.Increment(ref stats.FailedDirs);
+                _store.Log("WalkDir error [" + provider + "] " + prefix + ": " + ex.Message);
                 return;
             }
             finally
@@ -868,7 +918,14 @@ namespace Rialto
 
         public async Task<Tuple<int, int>> EnrichMissingAsync(CancellationToken ct = default(CancellationToken))
         {
-            if (State.Running) return Tuple.Create(0, 0);
+            CancellationTokenSource localCts;
+            lock (_ctsLock)
+            {
+                if (State.Running) return Tuple.Create(0, 0);
+                State = new ScanProgressState { Running = true, Phase = "matching", Message = "正在检查缺失的影片信息与海报…" };
+                localCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                _cts = localCts;
+            }
             _meta.ClearAllFailedCooldowns();
             var snapshot = _store.GetLibrarySnapshot();
             var missing = snapshot.FindAll(delegate(MediaItem x)
@@ -881,10 +938,18 @@ namespace Rialto
                     || (x.Meta.Source == "imdb" && string.IsNullOrWhiteSpace(x.Meta.Intro))
                     || needOverseasPoster;
             });
-            if (missing.Count == 0) return Tuple.Create(0, 0);
+            if (missing.Count == 0)
+            {
+                lock (_ctsLock)
+                {
+                    State.Running = false;
+                    State.Phase = "idle";
+                    if (_cts == localCts) _cts = null;
+                }
+                localCts.Dispose();
+                return Tuple.Create(0, 0);
+            }
 
-            var localCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            lock (_ctsLock) { _cts = localCts; }
             var effCt = localCts.Token;
 
             State = new ScanProgressState

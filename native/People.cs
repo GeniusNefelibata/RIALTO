@@ -178,7 +178,7 @@ namespace Rialto {
         Action load=async delegate{await Portraits(db,item,targets.Where(p=>p.Value.IsVisible&&p.Value.Child!=null).ToDictionary(p=>p.Key,p=>p.Value));};
         if(names.Count>4){
             var toggle=CinemaTheme.CreateGlassButton("全部 "+names.Count+" 位",null,30,12);toggle.HorizontalAlignment=HorizontalAlignment.Left;
-            bool expanded=memory.Cast;if(expanded)toggle.Content="收起";toggle.Click+=delegate{expanded=memory.Cast=!expanded;toggle.Content=expanded?"收起":"全部 "+names.Count+" 位";
+            bool expanded=memory.Cast;if(expanded)CinemaTheme.SetButtonText(toggle,"收起");toggle.Click+=delegate{expanded=memory.Cast=!expanded;CinemaTheme.SetButtonText(toggle,expanded?"收起":"全部 "+names.Count+" 位");
                 foreach(UIElement child in grid.Children.Cast<UIElement>().Skip(4))child.Visibility=expanded?Visibility.Visible:Visibility.Collapsed;if(expanded)load();};
             DockPanel.SetDock(toggle,Dock.Right);header.Children.Insert(0,toggle);
         }

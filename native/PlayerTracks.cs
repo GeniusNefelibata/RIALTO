@@ -60,6 +60,17 @@ namespace Rialto
                 SetPillBtnText(_subBtn,"字幕","subtitles",false);
                 return;
             }
+            if (_reattachSubPending && !string.IsNullOrEmpty(_activeExternalSubPath))
+            {
+                _reattachSubPending = false;
+                string subTitle = !string.IsNullOrEmpty(_activeExternalSubTitle)
+                    ? _activeExternalSubTitle : SafeFileNameWithoutExtension(_activeExternalSubPath);
+                _mpv.AddSubtitle(_activeExternalSubPath, true, subTitle);
+                _mpv.SetSubScale(_subScale);
+                _mpv.SetSubDelay(_subDelay);
+                UpdateSubBtnState();
+                return;
+            }
             if (string.IsNullOrEmpty(_activeExternalSubPath)) MatchSubtitle(tracks);
         }
 
@@ -116,7 +127,9 @@ namespace Rialto
                 b.Click+=delegate {
                     ClosePopups();
                     _subGeneration++;
-                    _activeExternalSubPath=_activeCloudSubFid="";
+                    RemoveActiveExternalSubtitle();
+                    _activeExternalSubPath=_activeExternalSubTitle=_activeCloudSubFid="";
+                    _reattachSubPending=false;
                     _subEnabled=true;
                     RememberChoice(false,value);
                     chooseSub=true;

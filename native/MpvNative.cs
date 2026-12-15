@@ -433,7 +433,7 @@ namespace Rialto
             string cookie,
             double position,
             string origin = "https://pan.quark.cn",
-            Func<System.Threading.CancellationToken, System.Threading.Tasks.Task<string>> refreshUrl = null)
+            Func<System.Threading.CancellationToken, System.Threading.Tasks.Task<LocalStreamProxy.StreamRefreshResult>> refreshUrl = null)
         {
             if (!IsReady || IsPrepared(stream, position)) return;
             CancelPreparation();

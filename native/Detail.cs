@@ -175,7 +175,7 @@ namespace Rialto{
          choose(saved);
        }catch{MessageBox.Show("无法导入图片。");}
     });
-    option("恢复自动背景",delegate{StudioArt.Select(store,item,"auto");light.Background=null;picture.Background=null;hero.Background=Liquid.Base;showArt("");Wordmarks.RetryStill(store,item);});
+    option("恢复自动背景",delegate{StudioArt.Select(store,item,"auto");light.Background=null;picture.Background=null;hero.Background=Liquid.Base;var owner=Window.GetWindow(root) as MainWindow;if(owner!=null)owner.SetNavImage(null);showArt("");Wordmarks.RetryStill(store,item);});
     option(item.ManualLocked?"编辑匹配 · 已锁定":"编辑匹配",delegate{onRematch(item);});
     option("刷新信息",delegate{onRefreshMeta(item);});
     more.Click+=delegate{pop.IsOpen=true;};root.Unloaded+=delegate{pop.IsOpen=false;};
@@ -194,7 +194,7 @@ namespace Rialto{
     var toggle=CinemaTheme.CreateGlassButton("展开全文",null,30,12);
     toggle.HorizontalAlignment=HorizontalAlignment.Left;toggle.Margin=new Thickness(0,9,0,0);
     bool expanded=memory.Story;
-    if(expanded){desc.MaxHeight=double.PositiveInfinity;toggle.Content="收起";}
+    if(expanded){desc.MaxHeight=double.PositiveInfinity;CinemaTheme.SetButtonText(toggle,"收起");}
     var measure=BodyText(desc.Text);
     Action resizeIntro=delegate{if(story.ActualWidth>0){measure.Measure(new Size(story.ActualWidth,double.PositiveInfinity));toggle.Visibility=measure.DesiredSize.Height>111?Visibility.Visible:Visibility.Collapsed;}};
     story.SizeChanged+=delegate{resizeIntro();};
@@ -212,7 +212,7 @@ namespace Rialto{
         desc.Loaded+=delegate{EpisodeCatalog.IntroChanged+=changed;changed(item);};
         desc.Unloaded+=delegate{EpisodeCatalog.IntroChanged-=changed;};
     }
-    toggle.Click+=delegate{expanded=memory.Story=!expanded;desc.MaxHeight=expanded?double.PositiveInfinity:110;toggle.Content=expanded?"收起":"展开全文";};
+    toggle.Click+=delegate{expanded=memory.Story=!expanded;desc.MaxHeight=expanded?double.PositiveInfinity:110;CinemaTheme.SetButtonText(toggle,expanded?"收起":"展开全文");};
     story.Children.Add(toggle);
     var cast=new StackPanel();Grid.SetColumn(cast,1);cols.Children.Add(cast);var castHead=new DockPanel{Height=30,Margin=new Thickness(0,0,0,14)};
     var castTitle=Heading("演职人员");castTitle.Margin=new Thickness(0);

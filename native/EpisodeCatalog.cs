@@ -47,7 +47,7 @@ namespace Rialto
                 if(pause){old=session;next.Clear();retryIntro.Clear();}
                 else session=new CancellationTokenSource();
             }
-            if(old!=null)Task.Run(()=>old.Cancel());
+            if(old!=null)Task.Run(()=>{ try{old.Cancel();}catch{} try{old.Dispose();}catch{} });
             if(!pause)Notify(null);
         }
         internal static string Name(MediaItem item)
@@ -112,9 +112,9 @@ namespace Rialto
             return rows;
         }
         static void Publish(string path,byte[] bytes){
-            string tmp=path+".part";
+            string tmp=path+"."+Guid.NewGuid().ToString("N").Substring(0,6)+".tmp"; try{
             File.WriteAllBytes(tmp,bytes);
-            if(File.Exists(path))File.Replace(tmp,path,null);else File.Move(tmp,path);
+            for(int attempt=0;attempt<4;attempt++){ try{ if(File.Exists(path))File.Replace(tmp,path,null,true);else File.Move(tmp,path); tmp=null; return; }catch(Exception ex){ if(!(ex is IOException || ex is UnauthorizedAccessException) || attempt==3)throw; Thread.Sleep(50*(attempt+1)); } } } finally{ if(!string.IsNullOrEmpty(tmp)){try{if(File.Exists(tmp))File.Delete(tmp);}catch{}} }
         }
         internal static void Save(string folder,List<EpisodeInfo> list)
         {

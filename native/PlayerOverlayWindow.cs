@@ -37,6 +37,7 @@ namespace Rialto
         private VideoVariant _currentVariant;
         private List<SubtitleTrack> _cloudSubs = new List<SubtitleTrack>();
         private string _activeExternalSubPath = "";
+        private string _activeExternalSubTitle = "";
         private string _activeCloudSubFid = "";
         private bool _subEnabled = true;
         private double _subScale = 1.0;
@@ -147,6 +148,24 @@ namespace Rialto
         private bool _uiVisible = true;
         private DateTime _lastClickAt = DateTime.MinValue;
         private bool _eofHandled;
+        private bool _allowTrueClose;
+
+        public void AllowTrueClose()
+        {
+            _allowTrueClose = true;
+        }
+
+        protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+        {
+            if (!_allowTrueClose)
+            {
+                e.Cancel = true;
+                ClosePlayer();
+                return;
+            }
+            FlushPendingPrefs();
+            base.OnClosing(e);
+        }
 
         public PlayerOverlayWindow(
             Window owner,
@@ -915,7 +934,7 @@ namespace Rialto
             _hideTimer.Tick += delegate
             {
                 _hideTimer.Stop();
-                if (!string.IsNullOrEmpty(_openPopup) || _episodeDrawerOpen || _isDraggingSeek) return;
+                if (!string.IsNullOrEmpty(_openPopup) || _episodeDrawerOpen || _isDraggingSeek || pendingEpisode != null) return;
                 if ((_bottomBar.IsMouseOver && _lastPausedState!=true) || volumePanel.IsMouseOver || _volSlider.IsMouseCaptureWithin) { _hideTimer.Start(); return; }
                 if (_mpv.IsReady) SetUiVisible(false);
             };
@@ -950,7 +969,7 @@ namespace Rialto
             _prefSaveTimer.Start();
         }
 
-        private void FlushPendingPrefs()
+        public void FlushPendingPrefs()
         {
             _prefSaveTimer.Stop();
             if (_pendingPrefs.Count == 0) return;
@@ -1188,7 +1207,7 @@ namespace Rialto
             _playStarted = clickedAt != 0 ? clickedAt : System.Diagnostics.Stopwatch.GetTimestamp();
             _isLoadingMedia = true;
             _subGeneration++;
-            if (nextFile.Provider != "quark" || !_mpv.HasPreparedFile(nextFile.Fid))
+            if (!_mpv.HasPreparedFile(nextFile.Fid))
             {
                 _mpv.CancelPreparation();
                 _mpv.StopPlayback();
@@ -1254,9 +1273,9 @@ namespace Rialto
                 return variant.Url;
             }
 
-            // Use the local range relay for original streams with seamless URL auto-refresh.
+            // Use the local range relay for original streams with seamless URL + Cookie auto-refresh.
             string ck, ua, rf, orig;
-            Func<CancellationToken, Task<string>> refreshCb = null;
+            Func<CancellationToken, Task<LocalStreamProxy.StreamRefreshResult>> refreshCb = null;
             string currentFid = _file != null ? _file.Fid : "";
             if (Is115Current())
             {
@@ -1270,7 +1289,7 @@ namespace Rialto
                     refreshCb = async delegate(CancellationToken token)
                     {
                         var dl = await cli115.GetDownloadUrlWithCookieAsync(currentFid, true, token).ConfigureAwait(false);
-                        return dl != null ? dl.Item1 : "";
+                        return dl != null ? new LocalStreamProxy.StreamRefreshResult { Url = dl.Item1, Cookie = dl.Item2 } : null;
                     };
                 }
             }
@@ -1283,9 +1302,10 @@ namespace Rialto
                 if (_quark != null && !string.IsNullOrEmpty(currentFid))
                 {
                     var cliQuark = _quark;
-                    refreshCb = delegate(CancellationToken token)
+                    refreshCb = async delegate(CancellationToken token)
                     {
-                        return cliQuark.GetDownloadUrlAsync(currentFid, true, token);
+                        string u = await cliQuark.GetDownloadUrlAsync(currentFid, true, token).ConfigureAwait(false);
+                        return !string.IsNullOrEmpty(u) ? new LocalStreamProxy.StreamRefreshResult { Url = u, Cookie = cliQuark.Cookie } : null;
                     };
                 }
             }
@@ -1431,6 +1451,21 @@ namespace Rialto
             }
         }
 
+        private void RemoveActiveExternalSubtitle()
+        {
+            if (string.IsNullOrEmpty(_activeExternalSubPath)) return;
+            try
+            {
+                var prevExt = _mpv.GetTracks().Find(delegate(MpvTrackInfo t)
+                {
+                    return t.Type == "sub" && t.External &&
+                           string.Equals(t.ExternalFilename, _activeExternalSubPath, StringComparison.OrdinalIgnoreCase);
+                });
+                if (prevExt != null) _mpv.RemoveSubtitle(prevExt.Id);
+            }
+            catch { }
+        }
+
         private async Task<bool> AttachCloudSubtitleAsync(SubtitleTrack sub, int gen, bool silent = false)
         {
             if (sub == null) return false;
@@ -1472,6 +1507,7 @@ namespace Rialto
                     return false;
                 }
                 _activeExternalSubPath = localPath;
+                _activeExternalSubTitle = shortName;
                 _activeCloudSubFid = sub.Fid;
                 if (!silent) RememberChoice(false,TrackChoice.Remember(TrackChoice.Cloud(sub)));
                 _subEnabled = true;
@@ -1507,6 +1543,7 @@ namespace Rialto
             chooseSub=chooseAudio=false;
 
             _playStarted = 0;
+            _isLoadingMedia = true;
             switchPending=true;
             metrics.Interrupt(NowMs(),PlaybackMetrics.Phase.Switching);
             _currentVariant = target;
@@ -1524,16 +1561,17 @@ namespace Rialto
                         ? await _net115.GetPlayStreamAsync(_file.Fid, target.Resolution, true)
                         : await _quark.GetTranscodeStreamAsync(_file.Fid, target.Resolution, true);
                     if (gen != _loadGeneration) return;
-                    _streamInfo = refreshed;
-                    if (_streamInfo == null || _streamInfo.Selected == null)
+                    if (refreshed == null || refreshed.Selected == null)
                         throw new Exception("无法刷新视频流地址");
+                    _streamInfo = refreshed;
                     WatchVariants(_streamInfo);
                     _currentVariant = _streamInfo.Selected;
                 }
 
                 ApplyHeadersForCurrentVariant();
                 _reattachSubPending = !string.IsNullOrEmpty(_activeExternalSubPath);
-                string playUrl = ResolvePlayableUrl(_currentVariant);
+                string playUrl = ResolvePlayableUrl(_currentVariant, keepTime);
+                _mpv.StopPlayback();
                 _mpv.PollEndFileError();
                 _mpv.LoadMedia(playUrl, keepTime);
                 if (wasPaused) _mpv.SetPaused(true);
@@ -1546,6 +1584,9 @@ namespace Rialto
                     if (gen != _loadGeneration) return;
                     await Task.Delay(250);
                     if (gen!=_loadGeneration) return;
+                    string mpvErr = _mpv.PollEndFileError();
+                    if (!string.IsNullOrEmpty(mpvErr))
+                        throw new Exception(mpvErr);
                     string curPath = _mpv.GetString("path") ?? "";
                     if (curPath == targetUrl && _mpv.GetDuration() > 0 && _mpv.GetInt64("video-params/w", 0) > 0)
                     {
@@ -1561,7 +1602,9 @@ namespace Rialto
                             }
                             else if (_reattachSubPending && !string.IsNullOrEmpty(_activeExternalSubPath))
                             {
-                                _mpv.AddSubtitle(_activeExternalSubPath,true);
+                                string subTitle = !string.IsNullOrEmpty(_activeExternalSubTitle)
+                                    ? _activeExternalSubTitle : SafeFileNameWithoutExtension(_activeExternalSubPath);
+                                _mpv.AddSubtitle(_activeExternalSubPath, true, subTitle);
                                 _mpv.SetSubScale(_subScale);
                                 _mpv.SetSubDelay(_subDelay);
                             }
@@ -1577,6 +1620,7 @@ namespace Rialto
                 }
                 if (gen != _loadGeneration) return;
                 switchPending=false;
+                _isLoadingMedia = false;
                 if (loaded) metrics.Interrupt(NowMs(),PlaybackMetrics.Phase.Loading);
                 if (loaded)
                     ShowToast("已切换至 " + _currentVariant.DisplayLabel + (_currentVariant.Height > 0 ? " (" + _currentVariant.Height + "p)" : ""));
@@ -1590,6 +1634,8 @@ namespace Rialto
             catch (Exception ex)
             {
                 if (gen != _loadGeneration) return;
+                switchPending = false;
+                _isLoadingMedia = false;
                 HideLoading();
                 ShowError("切换清晰度失败：" + ex.Message);
             }
@@ -2612,6 +2658,7 @@ namespace Rialto
                 }
                 chooseSub=false;
                 _activeExternalSubPath = utf8Path;
+                _activeExternalSubTitle = shortName;
                 _activeCloudSubFid = "";
                 _subEnabled = true;
                 _mpv.SetSubScale(_subScale);

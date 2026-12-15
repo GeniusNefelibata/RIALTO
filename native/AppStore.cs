@@ -10,7 +10,8 @@ namespace Rialto
     public partial class AppStore
     {
         private readonly object _lock = new object();
-        private readonly JavaScriptSerializer _json;
+        private static readonly System.Threading.ThreadLocal<JavaScriptSerializer> _json =
+            new System.Threading.ThreadLocal<JavaScriptSerializer>(() => new JavaScriptSerializer { MaxJsonLength = 64 * 1024 * 1024 });
         private readonly object _loadLock = new object();
         private System.Threading.Tasks.Task _libraryLoadTask;
         private volatile bool _libraryLoaded;
@@ -30,8 +31,6 @@ namespace Rialto
 
         public AppStore(bool deferLibrary)
         {
-            _json = new JavaScriptSerializer();
-            _json.MaxJsonLength = 64 * 1024 * 1024;
             BaseDir = AppDomain.CurrentDomain.BaseDirectory;
             DataDir = ResolveWritableDir("data");
             CoverDir = Path.Combine(DataDir, "covers");
@@ -86,8 +85,6 @@ namespace Rialto
         private string ResolveWritableDir(string sub)
         {
             string local = Path.Combine(BaseDir, "userdata", sub);
-            if (Directory.Exists(local) && (File.Exists(Path.Combine(local, "config.json")) || File.Exists(Path.Combine(local, "native.log"))))
-                return local;
             if (CanWrite(local)) return local;
             string lad = Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? Path.GetTempPath();
             string fallback = Path.Combine(lad, "RIALTO", sub);
@@ -451,10 +448,14 @@ namespace Rialto
             {
                 try
                 {
-                    if (!File.Exists(path)) continue;
-                    string txt = File.ReadAllText(path, Encoding.UTF8).TrimStart('\uFEFF');
+                    string txt = null;
+                    lock (_lock)
+                    {
+                        if (!File.Exists(path)) continue;
+                        txt = File.ReadAllText(path, Encoding.UTF8).TrimStart('\uFEFF');
+                    }
                     if (string.IsNullOrWhiteSpace(txt)) continue;
-                    var parsed = _json.DeserializeObject(txt) as Dictionary<string, object>;
+                    var parsed = _json.Value.DeserializeObject(txt) as Dictionary<string, object>;
                     if (parsed != null) return parsed;
                 }
                 catch (Exception ex)
@@ -470,7 +471,7 @@ namespace Rialto
             lock (_lock)
             {
                 TryMkdir(Path.GetDirectoryName(file));
-                string txt = _json.Serialize(obj);
+                string txt = _json.Value.Serialize(obj);
                 string tmp = file + "." + Guid.NewGuid().ToString("N").Substring(0, 8) + ".tmp";
                 byte[] bytes = new UTF8Encoding(false).GetBytes(txt);
                 using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
@@ -479,25 +480,33 @@ namespace Rialto
                     fs.Flush(true);
                 }
 
-                for (int attempt = 0; attempt < 3; attempt++)
+                try
                 {
-                    try
+                    for (int attempt = 0; attempt < 4; attempt++)
                     {
-                        if (File.Exists(file))
+                        try
                         {
-                            File.Replace(tmp, file, file + ".bak", true);
+                            if (File.Exists(file))
+                            {
+                                File.Replace(tmp, file, file + ".bak", true);
+                            }
+                            else
+                            {
+                                File.Move(tmp, file);
+                            }
+                            tmp = null;
+                            return;
                         }
-                        else
+                        catch (Exception ex)
                         {
-                            File.Move(tmp, file);
+                            if (!(ex is IOException || ex is UnauthorizedAccessException) || attempt == 3) throw;
+                            System.Threading.Thread.Sleep(50 * (attempt + 1));
                         }
-                        return;
                     }
-                    catch (IOException)
-                    {
-                        if (attempt == 2) throw;
-                        System.Threading.Thread.Sleep(40 * (attempt + 1));
-                    }
+                }
+                finally
+                {
+                    if (!string.IsNullOrEmpty(tmp)) { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
                 }
             }
         }
@@ -666,7 +675,10 @@ namespace Rialto
                 var item = ParseMediaItem(idict);
                 if (item != null && !string.IsNullOrEmpty(item.Id)) list.Add(item);
             }
-            Library = list;
+            lock (_lock)
+            {
+                Library = list;
+            }
         }
 
         private static MediaItem ParseMediaItem(Dictionary<string, object> d)
@@ -924,7 +936,10 @@ namespace Rialto
                 }
                 map[kv.Key] = ip;
             }
-            Progress = map;
+            lock (_lock)
+            {
+                Progress = map;
+            }
         }
 
         public void SaveProgress(string itemId, string fid, double time, double duration)

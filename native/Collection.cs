@@ -13,37 +13,7 @@ using System.Threading.Tasks;
 using System.Threading;
 
 namespace Rialto {
- public partial class MainWindow {
-    internal void CollectionChanged(){if(_prevRoute=="home")ForgetShelf();}
- }
  internal static partial class Wordmarks {
-    internal static event Action<string,string,Button> ListChanged;
-    internal static bool Listed(AppStore db,MediaItem item,string list){
-        return db.GetPrefStr(list+"_"+AppStore.Sha1Short(item.Id,24),"")=="1";
-    }
-    internal static Button ListButton(AppStore db,MediaItem item,string list){
-        bool watch=list=="watch";
-        var b=CinemaTheme.CreateGlassButton(watch?"＋":"♡",null,46,19);
-        b.Margin=new Thickness(12,0,0,0);b.Width=46;b.Padding=new Thickness(0);b.FontSize=21;b.FontFamily=new FontFamily("Segoe UI Symbol");
-        Action paint=delegate{
-            bool yes=Listed(db,item,list);
-            string label=watch?(yes?"移出待看":"加入待看"):(yes?"取消收藏":"收藏");
-            b.Content=watch?(yes?"✓":"＋"):(yes?"♥":"♡");
-            b.Foreground=yes?CinemaTheme.AccentBrush:Brushes.White;
-            b.ToolTip=label;
-            System.Windows.Automation.AutomationProperties.SetName(b,label);
-        };
-        paint();
-        Action<string,string,Button> sync=(id,kind,source)=>{if(id==item.Id&&kind==list)paint();};
-        b.Loaded+=delegate{paint();ListChanged+=sync;};b.Unloaded+=delegate{ListChanged-=sync;};
-        b.Click+=delegate{
-            db.SavePref(list+"_"+AppStore.Sha1Short(item.Id,24),Listed(db,item,list)?"0":"1");
-            paint();
-            var w=Window.GetWindow(b) as MainWindow;if(w!=null)w.CollectionChanged();
-            var changed=ListChanged;if(changed!=null)changed(item.Id,list,b);
-        };
-        return b;
-    }
     static Window Sheet(Window owner,string title,StackPanel body){
         var w=new Window{Owner=owner,Title=title,Width=754,Height=528,MaxWidth=SystemParameters.WorkArea.Width,
             MaxHeight=SystemParameters.WorkArea.Height,Background=Liquid.Base,Foreground=Brushes.White,
@@ -96,9 +66,12 @@ namespace Rialto {
                 row.Children.Add(label);rows.Children.Add(row);
             }
         };
-        retry.Click+=delegate{foreach(var i in missing())Retry(db,i);};
-        Action<string,string> changed=delegate{draw();};
-        draw();StatusChanged+=changed;try{w.ShowDialog();}finally{StatusChanged-=changed;}
+        var redrawTimer=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(120)};
+        redrawTimer.Tick+=delegate{redrawTimer.Stop();if(w.IsVisible)draw();};
+        Action scheduleDraw=delegate{if(!redrawTimer.IsEnabled)redrawTimer.Start();};
+        retry.Click+=delegate{var list=missing();foreach(var i in list)Retry(db,i);scheduleDraw();};
+        Action<string,string> changed=delegate{scheduleDraw();};
+        draw();StatusChanged+=changed;try{w.ShowDialog();}finally{redrawTimer.Stop();StatusChanged-=changed;}
     }
 
     // Use the same serial resolver as automatic matching. Never send local IDs.

@@ -641,7 +641,7 @@ namespace Rialto
                 var all = new List<VideoVariant>(stream.All);
                 all.AddRange(extra);
                 var order = new List<string> { "low", "normal", "high", "super", "2k", "4k", "raw" };
-                all.Sort((a,b) => order.IndexOf(b.Resolution).CompareTo(order.IndexOf(a.Resolution)));
+                all.Sort((a,b) => order.IndexOf((b.Resolution ?? "").ToLowerInvariant()).CompareTo(order.IndexOf((a.Resolution ?? "").ToLowerInvariant())));
                 stream.All = all; // publish a new snapshot, never mutate a list in use by WPF
             }
             catch { /* playback already has a usable variant */ }
@@ -709,22 +709,28 @@ namespace Rialto
                 sub.LocalPath = cached;
                 return cached;
             }
-            string url = await GetDownloadUrlAsync(sub.Fid, false, ct).ConfigureAwait(false);
-            using (var req = new HttpRequestMessage(HttpMethod.Get, url))
+            for (int attempt = 0; attempt < 2; attempt++)
             {
-                req.Headers.TryAddWithoutValidation("User-Agent", PC_CLIENT_UA);
-                req.Headers.TryAddWithoutValidation("Referer", "https://pan.quark.cn/");
-                req.Headers.TryAddWithoutValidation("Cookie", Cookie);
-                using (var res = await _http.SendAsync(req, ct).ConfigureAwait(false))
+                string url = await GetDownloadUrlAsync(sub.Fid, attempt > 0, ct).ConfigureAwait(false);
+                using (var req = new HttpRequestMessage(HttpMethod.Get, url))
                 {
-                    if (!res.IsSuccessStatusCode)
-                        throw new Exception("字幕下载失败（HTTP " + (int)res.StatusCode + "）");
-                    byte[] bytes = await res.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
-                    string saved = _store.SaveSubtitleUtf8(sub.Fid, sub.Name, bytes);
-                    sub.LocalPath = saved;
-                    return saved;
+                    req.Headers.TryAddWithoutValidation("User-Agent", PC_CLIENT_UA);
+                    req.Headers.TryAddWithoutValidation("Referer", "https://pan.quark.cn/");
+                    req.Headers.TryAddWithoutValidation("Cookie", Cookie);
+                    using (var res = await _http.SendAsync(req, ct).ConfigureAwait(false))
+                    {
+                        if ((res.StatusCode == HttpStatusCode.Unauthorized || res.StatusCode == HttpStatusCode.Forbidden) && attempt == 0)
+                            continue;
+                        if (!res.IsSuccessStatusCode)
+                            throw new Exception("字幕下载失败（HTTP " + (int)res.StatusCode + "）");
+                        byte[] bytes = await res.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+                        string saved = _store.SaveSubtitleUtf8(sub.Fid, sub.Name, bytes);
+                        sub.LocalPath = saved;
+                        return saved;
+                    }
                 }
             }
+            return null;
         }
 
         /* ==================== QR Code Login ==================== */

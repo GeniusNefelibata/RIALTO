@@ -11,6 +11,15 @@ namespace Rialto
         [DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
         [STAThread]
         public static int Main(string[] args)
         {
@@ -36,7 +45,31 @@ namespace Rialto
 
             bool isSelfTest = Array.IndexOf(args, "--selftest") >= 0;
             var store = new AppStore(!isSelfTest);
-            if (!isSelfTest) store.StartBackgroundLibraryLoad();
+
+            // Prevent multiple concurrent instances from racing on the same userdata/data directory
+            System.Threading.Mutex singleMutex = null;
+            if (!isSelfTest)
+            {
+                bool createdNew;
+                string mutexName = "Local\\RIALTO_" + AppStore.Sha1Short((store.DataDir ?? "").ToLowerInvariant(), 12);
+                singleMutex = new System.Threading.Mutex(true, mutexName, out createdNew);
+                if (!createdNew)
+                {
+                    try
+                    {
+                        IntPtr existing = FindWindow(null, "RIALTO");
+                        if (existing != IntPtr.Zero)
+                        {
+                            ShowWindow(existing, 9); // SW_RESTORE
+                            SetForegroundWindow(existing);
+                        }
+                    }
+                    catch { }
+                    try { singleMutex.Dispose(); } catch { }
+                    return 0;
+                }
+                store.StartBackgroundLibraryLoad();
+            }
 
             // Optional CLI self-test mode: RIALTO.exe --selftest
             if (isSelfTest)
@@ -64,9 +97,14 @@ namespace Rialto
                 try { store.Log("UnobservedTaskException: " + ex.Exception); } catch { }
                 ex.SetObserved();
             };
+            long lastUiErrMs = 0;
+            int uiErrBurst = 0;
             app.DispatcherUnhandledException += delegate(object s, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs ex)
             {
-                store.Log("UI UnhandledException: " + ex.Exception);
+                long now = JsonHelper.NowMs();
+                if (now - lastUiErrMs > 5000) { uiErrBurst = 0; lastUiErrMs = now; }
+                uiErrBurst++;
+                if (uiErrBurst <= 5) store.Log("UI UnhandledException: " + ex.Exception);
                 ex.Handled = true;
             };
 
@@ -82,6 +120,14 @@ namespace Rialto
                 store.Log("FATAL: " + ex);
                 MessageBox.Show("RIALTO 启动异常：\n\n" + ex.Message, "RIALTO", MessageBoxButton.OK, MessageBoxImage.Error);
                 return 1;
+            }
+            finally
+            {
+                if (singleMutex != null)
+                {
+                    try { singleMutex.ReleaseMutex(); } catch { }
+                    try { singleMutex.Dispose(); } catch { }
+                }
             }
         }
     }

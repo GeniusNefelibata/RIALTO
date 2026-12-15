@@ -262,7 +262,8 @@ namespace Rialto
                 string ck = ShowCookieDialog(win, "115");
                 if (string.IsNullOrWhiteSpace(ck)) { if (!disposed && sess != null) timer.Start(); return; }
                 statusTb.Text = "正在校验 115 Cookie…";
-                net115.SetCookie(ck, true);
+                string prevCookie = net115.Cookie;
+                net115.SetCookie(ck, false);
                 try
                 {
                     await net115.ValidateAndSaveAsync(qrCts.Token);
@@ -272,7 +273,8 @@ namespace Rialto
                 }
                 catch (Exception ex)
                 {
-                    net115.ClearAuth();
+                    if (!string.IsNullOrEmpty(prevCookie)) net115.SetCookie(prevCookie, false);
+                    else net115.ClearAuth();
                     if (!disposed) statusTb.Text = "校验失败：" + ex.Message;
                 }
             };
@@ -756,7 +758,8 @@ namespace Rialto
                         btn.Click += delegate
                         {
                             int yVal;
-                            int? parsedYear = int.TryParse(yearInput.Text.Trim(), out yVal) && yVal >= 1900 && yVal <= 2035 ? (int?)yVal : lr.Year;
+                            int? inputYear = int.TryParse(yearInput.Text.Trim(), out yVal) && yVal >= 1900 && yVal <= 2035 ? (int?)yVal : null;
+                            int? parsedYear = lr.Year.HasValue ? lr.Year : inputYear;
                             result = new ManualEditResult { Action = "apply_meta", Title = lr.Title, Year = parsedYear, Kind = chosenKind, PickedMeta = lr };
                             win.Close();
                         };
@@ -783,156 +786,6 @@ namespace Rialto
             win.Loaded += delegate { doSearch(); };
             win.ShowDialog();
             return result;
-        }
-
-        public static MetaSearchResult ShowRematchDialog(Window owner, MediaItem item, AppStore store, MetadataService meta)
-        {
-            MetaSearchResult picked = null;
-            var win = CreateBaseDialog(owner, "重新匹配海报与简介", 680, 560);
-
-            var root = new Grid { Margin = new Thickness(24) };
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-
-            var title = new TextBlock { Text = "搜索并匹配影片信息", FontSize = 18, FontWeight = FontWeights.Bold, Foreground = CinemaTheme.TextBrush, Margin = new Thickness(0, 0, 0, 12) };
-            Grid.SetRow(title, 0);
-            root.Children.Add(title);
-
-            var searchRow = new Grid { Margin = new Thickness(0, 0, 0, 14) };
-            searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var input = new TextBox
-            {
-                Text = item.Title,
-                Height = 38,
-                VerticalContentAlignment = VerticalAlignment.Center,
-                Background = CinemaTheme.BgBrush,
-                Foreground = CinemaTheme.TextBrush,
-                CaretBrush = CinemaTheme.AccentBrush,
-                BorderBrush = CinemaTheme.LineStrongBrush,
-                BorderThickness = new Thickness(1),
-                Padding = new Thickness(12, 0, 12, 0),
-                FontSize = 14
-            };
-            Grid.SetColumn(input, 0);
-            searchRow.Children.Add(input);
-
-            var searchBtn = CinemaTheme.CreateIvoryButton("搜索", "search", 38, 13.5);
-            searchBtn.Margin = new Thickness(10, 0, 0, 0);
-            Grid.SetColumn(searchBtn, 1);
-            searchRow.Children.Add(searchBtn);
-            Grid.SetRow(searchRow, 1);
-            root.Children.Add(searchRow);
-
-            var resultsPanel = new WrapPanel();
-            var scroll = new ScrollViewer
-            {
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                Content = resultsPanel
-            };
-            Grid.SetRow(scroll, 2);
-            root.Children.Add(scroll);
-
-            int rematchSeq = 0;
-            bool rematchClosed = false;
-            CancellationTokenSource rematchCts = null;
-            win.Closed += delegate
-            {
-                rematchClosed = true;
-                if (rematchCts != null) { try { rematchCts.Cancel(); rematchCts.Dispose(); } catch { } rematchCts = null; }
-            };
-
-            Action doSearch = async delegate
-            {
-                string q = input.Text.Trim();
-                if (q.Length == 0) return;
-                int mySeq = ++rematchSeq;
-                if (rematchCts != null) { try { rematchCts.Cancel(); rematchCts.Dispose(); } catch { } }
-                var localCts = new CancellationTokenSource();
-                rematchCts = localCts;
-                searchBtn.IsEnabled = false;
-                resultsPanel.Children.Clear();
-                resultsPanel.Children.Add(new TextBlock { Text = "正在搜索资料库…", Foreground = CinemaTheme.MutedBrush, Margin = new Thickness(8, 24, 0, 0) });
-
-                try
-                {
-                    var list = await meta.SearchAsync(q, localCts.Token);
-                    if (rematchClosed || mySeq != rematchSeq) return;
-                    resultsPanel.Children.Clear();
-                    if (list.Count == 0)
-                    {
-                        resultsPanel.Children.Add(new TextBlock { Text = "没有找到匹配影片，请尝试简化关键词。", Foreground = CinemaTheme.Muted2Brush, Margin = new Thickness(8, 24, 0, 0) });
-                        return;
-                    }
-                    foreach (var r in list)
-                    {
-                        var lr = r;
-                        var cardGrid = new Grid { Width = 285 };
-                        cardGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(54) });
-                        cardGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-                        var imgWrap = new Border
-                        {
-                            Width = 52,
-                            Height = 76,
-                            CornerRadius = new CornerRadius(7),
-                            Background = CinemaTheme.Surface2Brush,
-                            ClipToBounds = true
-                        };
-                        var im = new Image { Stretch = Stretch.UniformToFill };
-                        ImageCache.LoadRemoteUrlInto(im, lr.Img, store, meta, 120);
-                        imgWrap.Child = im;
-                        Grid.SetColumn(imgWrap, 0);
-                        cardGrid.Children.Add(imgWrap);
-
-                        var info = new StackPanel { Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-                        info.Children.Add(new TextBlock { Text = lr.Title, FontSize = 14, FontWeight = FontWeights.Bold, Foreground = CinemaTheme.TextBrush, TextTrimming = TextTrimming.CharacterEllipsis });
-                        string metaLine = (lr.Year.HasValue ? lr.Year.Value.ToString() : "—") + " · " + (lr.IsTv ? "剧集" : "电影") + (lr.Rating > 0 ? " · ★ " + lr.Rating.ToString("0.0") : "");
-                        info.Children.Add(new TextBlock { Text = metaLine, FontSize = 12, Foreground = CinemaTheme.Accent2Brush, Margin = new Thickness(0, 3, 0, 0) });
-                        if (lr.Genres.Count > 0)
-                            info.Children.Add(new TextBlock { Text = string.Join(" / ", lr.Genres.ToArray()), FontSize = 11.5, Foreground = CinemaTheme.Muted2Brush, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 2, 0, 0) });
-                        Grid.SetColumn(info, 1);
-                        cardGrid.Children.Add(info);
-
-                        var btn = new Button
-                        {
-                            Content = cardGrid,
-                            Margin = new Thickness(0, 0, 10, 10),
-                            Padding = new Thickness(10),
-                            Background = CinemaTheme.BgElevBrush,
-                            BorderBrush = CinemaTheme.LineBrush,
-                            BorderThickness = new Thickness(1),
-                            Cursor = Cursors.Hand,
-                            Template = CinemaTheme.RoundedButtonTemplate(12)
-                        };
-                        btn.MouseEnter += delegate { btn.BorderBrush = CinemaTheme.AccentBorderBrush; btn.Background = CinemaTheme.Surface2Brush; };
-                        btn.MouseLeave += delegate { btn.BorderBrush = CinemaTheme.LineBrush; btn.Background = CinemaTheme.BgElevBrush; };
-                        btn.Click += delegate { picked = lr; win.Close(); };
-                        resultsPanel.Children.Add(btn);
-                    }
-                }
-                catch (OperationCanceledException) { }
-                catch (Exception ex)
-                {
-                    if (rematchClosed || mySeq != rematchSeq) return;
-                    resultsPanel.Children.Clear();
-                    resultsPanel.Children.Add(new TextBlock { Text = "搜索失败：" + ex.Message, Foreground = CinemaTheme.DangerBrush, Margin = new Thickness(8, 24, 0, 0) });
-                }
-                finally
-                {
-                    if (!rematchClosed && mySeq == rematchSeq) searchBtn.IsEnabled = true;
-                }
-            };
-
-            searchBtn.Click += delegate { doSearch(); };
-            input.KeyDown += delegate(object s, KeyEventArgs e) { if (e.Key == Key.Enter) doSearch(); };
-
-            win.Content = root;
-            win.Loaded += delegate { doSearch(); };
-            win.ShowDialog();
-            return picked;
         }
 
         /// <summary>

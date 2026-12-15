@@ -112,8 +112,11 @@ namespace Rialto
         }
         static async Task Translate(List<EpisodeInfo> rows,Dictionary<string,string> map,Action save,CancellationToken token){
             string home=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"engine");
-            var start=new ProcessStartInfo(Path.Combine(home,"python.exe"),"-I -B translate.py"){
-                WorkingDirectory=home,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true
+            string pyExe=Path.Combine(home,"python.exe");
+            string script=Path.Combine(home,"translate.py");
+            if(!File.Exists(pyExe) || !File.Exists(script))return;
+            var start=new ProcessStartInfo(pyExe,"-I -B translate.py"){
+                WorkingDirectory=home,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,StandardOutputEncoding=Encoding.UTF8
             };
             while(DateTime.UtcNow.Ticks<Interlocked.Read(ref warmUntil))await Task.Delay(400,token);
             token.ThrowIfCancellationRequested();

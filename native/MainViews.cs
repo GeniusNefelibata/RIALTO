@@ -535,7 +535,8 @@ namespace Rialto
             Action<MediaItem, string> onPlay,
             Action<string> onNavigate,
             Action onPickFolder,
-            Action onScanAll)
+            Action onScanAll,
+            Action onSync = null)
         {
             var items = store.GetLibrarySnapshot();
             if (items.Count == 0)
@@ -556,7 +557,7 @@ namespace Rialto
             var contPairs = new List<Tuple<MediaItem, ResumeSummary>>();
             foreach (var it in items)
             {
-                var r = GetResume(it, store);
+                var r = PrimaryResume(it, store);
                 if (r != null && !store.IsHidden(it.Id)) contPairs.Add(Tuple.Create(it, r));
             }
             contPairs.Sort(delegate(Tuple<MediaItem, ResumeSummary> a, Tuple<MediaItem, ResumeSummary> b) { return b.Item2.At.CompareTo(a.Item2.At); });
@@ -609,10 +610,10 @@ namespace Rialto
                 Foreground = CinemaTheme.Muted2Brush,
                 VerticalAlignment = VerticalAlignment.Center
             });
-            var syncBtn = CinemaTheme.CreateGlassButton(scanning ? "正在同步…" : "同步夸克网盘", "refresh", 34, 12.5);
+            var syncBtn = CinemaTheme.CreateGlassButton(scanning ? "正在同步…" : "同步片库", "refresh", 34, 12.5);
             syncBtn.IsEnabled = !scanning;
             syncBtn.HorizontalAlignment = HorizontalAlignment.Right;
-            syncBtn.Click += delegate { onScanAll(); };
+            syncBtn.Click += delegate { if (onSync != null) onSync(); else if (onScanAll != null) onScanAll(); };
             fg.Children.Add(syncBtn);
             foot.Child = fg;
             body.Children.Add(foot);
@@ -671,8 +672,8 @@ namespace Rialto
             stack.Children.Add(new TextBlock
             {
                 Text = scanning
-                    ? "正在扫描夸克网盘里的电影与剧集，稍候会自动呈现海报墙。"
-                    : "选择夸克网盘中存放影视资源的文件夹，RIALTO 会自动整理剧集并匹配精美海报墙。",
+                    ? "正在扫描网盘里的电影与剧集，稍候会自动呈现海报墙。"
+                    : "选择网盘中存放影视资源的文件夹，RIALTO 会自动整理剧集并匹配精美海报墙。",
                 FontSize = 14,
                 LineHeight = 23,
                 Foreground = CinemaTheme.MutedBrush,
@@ -961,8 +962,9 @@ namespace Rialto
                 Margin = new Thickness(0, 0, 14, 0)
             };
             string nick = u != null && !string.IsNullOrEmpty(u.Nickname) ? u.Nickname : "夸克用户";
+            string nickInitial = System.Globalization.StringInfo.GetNextTextElement(nick, 0);
             var avGrid = new Grid { Clip = new EllipseGeometry(new Point(22, 22), 22, 22) };
-            avGrid.Children.Add(new TextBlock { Text = nick.Substring(0, 1), FontSize = 18, FontWeight = FontWeights.Bold, Foreground = CinemaTheme.DarkTextBrush, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
+            avGrid.Children.Add(new TextBlock { Text = nickInitial, FontSize = 18, FontWeight = FontWeights.Bold, Foreground = CinemaTheme.DarkTextBrush, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
             if (u != null && !string.IsNullOrEmpty(u.Avatar))
             {
                 var avImg = new Image { Stretch = Stretch.UniformToFill };
@@ -1025,7 +1027,7 @@ namespace Rialto
             /* ---- Card 2: Stats ---- */
             int movies = 0, tvs = 0, files = 0, unmatched = 0;
             long totalBytes = 0;
-            foreach (var it in store.Library)
+            foreach (var it in store.GetLibrarySnapshot())
             {
                 if (it.Kind == "tv") tvs++; else movies++;
                 files += it.Files.Count;
@@ -1143,7 +1145,7 @@ namespace Rialto
                     CornerRadius = new CornerRadius(11),
                     BorderBrush = CinemaTheme.LineStrongBrush,
                     BorderThickness = new Thickness(1),
-                    Child = new TextBlock { Text = "尚未指定扫描文件夹，默认同步整个夸克网盘中的视频文件。", FontSize = 13, Foreground = CinemaTheme.Muted2Brush }
+                    Child = new TextBlock { Text = "尚未指定扫描文件夹，默认同步已连接网盘中的视频文件。", FontSize = 13, Foreground = CinemaTheme.Muted2Brush }
                 });
             }
             else

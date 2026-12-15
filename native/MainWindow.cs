@@ -427,8 +427,8 @@ namespace Rialto
             _libRefreshTimer.Tick += delegate
             {
                 _libRefreshTimer.Stop();
-                if(_authed && !_playerOpen) EpisodeCatalog.Scan(_store,_store.GetLibrarySnapshot());
-                if(_authed && _playerOpen)Wordmarks.Scan(_store,_store.GetLibrarySnapshot());
+                if (_authed && !_playerOpen) EpisodeCatalog.Scan(_store, _store.GetLibrarySnapshot());
+                if (_authed && !_playerOpen) Wordmarks.Scan(_store, _store.GetLibrarySnapshot());
                 RefreshCurrentView();
             };
             _scanner.ProgressChanged += OnScanProgress;
@@ -452,51 +452,61 @@ namespace Rialto
 
         private async void OnWindowLoaded(object sender, RoutedEventArgs e)
         {
-            await _store.EnsureLibraryLoadedAsync();
-            if (_quark.HasCookie() || _net115.HasCookie())
+            try
             {
-                // Optimistically show library immediately if cached, then validate active cloud sessions in background
-                _authed = true;
-                ShowAppShell();
-                bool anyValid = false;
-                string lastAuthErr = "";
-                if (_quark.HasCookie())
+                await _store.EnsureLibraryLoadedAsync();
+                if (_quark.HasCookie() || _net115.HasCookie())
                 {
-                    try
+                    // Optimistically show library immediately if cached, then validate active cloud sessions in background
+                    _authed = true;
+                    ShowAppShell();
+                    bool anyValid = false;
+                    string lastAuthErr = "";
+                    if (_quark.HasCookie())
                     {
-                        await _quark.ValidateAndSaveAsync();
-                        anyValid = true;
+                        try
+                        {
+                            await _quark.ValidateAndSaveAsync();
+                            anyValid = true;
+                        }
+                        catch (QuarkAuthException ex) { lastAuthErr = ex.Message; }
+                        catch { anyValid = true; }
                     }
-                    catch (QuarkAuthException ex) { lastAuthErr = ex.Message; }
-                    catch { anyValid = true; }
-                }
-                if (_net115.HasCookie())
-                {
-                    try
+                    if (_net115.HasCookie())
                     {
-                        await _net115.ValidateAndSaveAsync();
-                        anyValid = true;
+                        try
+                        {
+                            await _net115.ValidateAndSaveAsync();
+                            anyValid = true;
+                        }
+                        catch (Netdisk115AuthException ex) { if (string.IsNullOrEmpty(lastAuthErr)) lastAuthErr = ex.Message; }
+                        catch { anyValid = true; }
                     }
-                    catch (Netdisk115AuthException ex) { if (string.IsNullOrEmpty(lastAuthErr)) lastAuthErr = ex.Message; }
-                    catch { anyValid = true; }
+                    if (!anyValid && !string.IsNullOrEmpty(lastAuthErr))
+                    {
+                        ForgetShelf(); _authed = false;
+                        ShowLoginScreen(lastAuthErr);
+                        return;
+                    }
+                    UpdateAvatarDisplay();
+                    if (_route == "settings" && !_playerOpen) RenderCurrentView();
                 }
-                if (!anyValid && !string.IsNullOrEmpty(lastAuthErr))
+                else
                 {
-                    ForgetShelf(); _authed = false;
-                    ShowLoginScreen(lastAuthErr);
-                    return;
+                    ShowLoginScreen("");
                 }
-                UpdateAvatarDisplay();
-                if (_route == "settings") RenderCurrentView();
             }
-            else
+            catch (Exception ex)
             {
-                ShowLoginScreen("");
+                _store.Log("OnWindowLoaded error: " + ex);
+                ShowLoginScreen("初始化失败：" + ex.Message);
             }
         }
 
         private void ShowLoginScreen(string err)
         {
+            _scanner.Cancel();
+            if (_dismissFilms != null) _dismissFilms();
             ResetVisits();
             CancelDetailWarmup();
             EndDissolve();
@@ -861,7 +871,7 @@ namespace Rialto
             {
                 _pageHost.Content = MainViews.BuildHomeView(
                     _store, _meta, _scanner.IsRunning,
-                    OpenDetail, OpenPlayer, Navigate, PickFolderAndScan, ScanEntireDrive);
+                    OpenDetail, OpenPlayer, Navigate, PickFolderAndScan, ScanEntireDrive, delegate { TriggerScanSmart(); });
             }
             else if (_route == "movies" || _route == "tv" || _route == "search" || _route=="library")
             {
@@ -876,12 +886,24 @@ namespace Rialto
             else if (_route == "detail")
             {
                 var item = _store.GetLibrarySnapshot().Find(delegate(MediaItem x) { return x.Id == _detailItemId; });
-                _pageHost.Content = MainViews.BuildDetailView(
-                    item, _store, _meta,
-                    BackToShelf,
-                    OpenPlayer, DoRematch, DoRefreshItemMeta, OpenDetail, sourceFocus, _browse);
-                if(item!=null)EpisodeCatalog.QueueIntro(_store,_meta,item);
-                if(!historyRefresh)PrewarmStreamAsync(item);
+                if (item == null)
+                {
+                    _route = "home";
+                    _detailItemId = "";
+                    BuildNavBar();
+                    _pageHost.Content = MainViews.BuildHomeView(
+                        _store, _meta, _scanner.IsRunning,
+                        OpenDetail, OpenPlayer, Navigate, PickFolderAndScan, ScanEntireDrive, delegate { TriggerScanSmart(); });
+                }
+                else
+                {
+                    _pageHost.Content = MainViews.BuildDetailView(
+                        item, _store, _meta,
+                        BackToShelf,
+                        OpenPlayer, DoRematch, DoRefreshItemMeta, OpenDetail, sourceFocus, _browse);
+                    EpisodeCatalog.QueueIntro(_store,_meta,item);
+                    if(!historyRefresh)PrewarmStreamAsync(item);
+                }
             }
             else if (_route == "settings")
             {
@@ -1070,7 +1092,7 @@ namespace Rialto
                 if (_quark.HasCookie()) await _quark.ValidateAndSaveAsync();
                 if (_net115.HasCookie()) await _net115.ValidateAndSaveAsync();
                 UpdateAvatarDisplay();
-                RenderCurrentView();
+                if (!_playerOpen) RenderCurrentView();
                 ShowToast("账号状态已刷新");
             }
             catch (Exception ex)
@@ -1091,10 +1113,14 @@ namespace Rialto
             if (hasQuark)
             {
                 _quark.ClearAuth();
+                _store.Config.ScanRoots.RemoveAll(delegate(ScanRoot r) { return string.IsNullOrEmpty(r.Provider) || r.Provider == "quark"; });
+                _store.SaveConfig();
             }
             else if (has115)
             {
                 _net115.ClearAuth();
+                _store.Config.ScanRoots.RemoveAll(delegate(ScanRoot r) { return r.Provider == "115"; });
+                _store.SaveConfig();
             }
             if (!_quark.HasCookie() && !_net115.HasCookie())
             {
@@ -1118,14 +1144,15 @@ namespace Rialto
                 if (res.Action == "save_title")
                 {
                     item.Title = res.Title;
-                    if (res.Year.HasValue) item.Year = res.Year;
+                    item.Year = res.Year;
                     if (!string.IsNullOrEmpty(res.Kind)) item.Kind = res.Kind;
                     if (item.Meta != null) item.Meta.Title = res.Title;
                     item.ManualLocked = true;
                     item.UpdatedAt = JsonHelper.NowMs();
                     _store.SaveLibrary();
+                    ForgetShelf();
                     BuildNavBar();
-                    RenderCurrentView();
+                    if (!_playerOpen) RenderCurrentView();
                     ShowToast("已保存本地片名并锁定（不改网盘原文件）");
                 }
                 else if (res.Action == "apply_meta" && res.PickedMeta != null)
@@ -1136,8 +1163,9 @@ namespace Rialto
                     if (res.Year.HasValue) item.Year = res.Year;
                     item.ManualLocked = true;
                     _store.SaveLibrary();
+                    ForgetShelf();
                     BuildNavBar();
-                    RenderCurrentView();
+                    if (!_playerOpen) RenderCurrentView();
                     ShowToast("已绑定所选海报并锁定，下次同步不会被覆盖");
                 }
                 else if (res.Action == "set_cover" && !string.IsNullOrEmpty(res.CustomCoverPath))
@@ -1157,8 +1185,9 @@ namespace Rialto
                     item.ManualLocked = true;
                     item.UpdatedAt = JsonHelper.NowMs();
                     _store.SaveLibrary();
+                    ForgetShelf();
                     BuildNavBar();
-                    RenderCurrentView();
+                    if (!_playerOpen) RenderCurrentView();
                     ShowToast("已更换本地自定义海报并锁定");
                 }
                 else if (res.Action == "unlock")
@@ -1217,15 +1246,16 @@ namespace Rialto
                     : _quark.Cookie;
                 string orig = is115 ? Netdisk115Client.ORIGIN_115 : "https://pan.quark.cn";
                 string fid = target.Fid;
-                Func<System.Threading.CancellationToken, Task<string>> refreshCb = is115
-                    ? (Func<System.Threading.CancellationToken, Task<string>>)(async delegate(System.Threading.CancellationToken token)
+                Func<System.Threading.CancellationToken, Task<LocalStreamProxy.StreamRefreshResult>> refreshCb = is115
+                    ? (Func<System.Threading.CancellationToken, Task<LocalStreamProxy.StreamRefreshResult>>)(async delegate(System.Threading.CancellationToken token)
                     {
                         var dl = await _net115.GetDownloadUrlWithCookieAsync(fid, true, token).ConfigureAwait(false);
-                        return dl != null ? dl.Item1 : "";
+                        return dl != null ? new LocalStreamProxy.StreamRefreshResult { Url = dl.Item1, Cookie = dl.Item2 } : null;
                     })
-                    : (Func<System.Threading.CancellationToken, Task<string>>)(delegate(System.Threading.CancellationToken token)
+                    : (Func<System.Threading.CancellationToken, Task<LocalStreamProxy.StreamRefreshResult>>)(async delegate(System.Threading.CancellationToken token)
                     {
-                        return _quark.GetDownloadUrlAsync(fid, true, token);
+                        string u = await _quark.GetDownloadUrlAsync(fid, true, token).ConfigureAwait(false);
+                        return !string.IsNullOrEmpty(u) ? new LocalStreamProxy.StreamRefreshResult { Url = u, Cookie = _quark.Cookie } : null;
                     });
                 _mpvHost.PrepareRaw(stream, target, ck, start, orig, refreshCb);
             }
@@ -1262,7 +1292,7 @@ namespace Rialto
                 if (ok)
                 {
                     _store.SaveLibrary();
-                    ForgetShelf(); RenderCurrentView(false);
+                    ForgetShelf(); if (!_playerOpen) RenderCurrentView(false);
                     ShowToast("已更新海报、简介与评分");
                 }
                 else
@@ -1283,7 +1313,7 @@ namespace Rialto
             {
                 ShowToast("正在后台补全缺失海报…");
                 var r = await _scanner.EnrichMissingAsync();
-                RenderCurrentView();
+                if (!_playerOpen) RenderCurrentView();
                 ShowToast("已补全 " + r.Item1 + " / " + r.Item2 + " 部影片信息");
             }
             catch (Exception ex)
@@ -1401,6 +1431,7 @@ namespace Rialto
             // Ensure HWND is created before calling OpenMedia
             Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate
             {
+                if (!_playerOpen || !IsLoaded) return;
                 if (!string.IsNullOrEmpty(_mpvHost.InitError))
                 {
                     ShowToast(_mpvHost.InitError, true);
@@ -1451,7 +1482,7 @@ namespace Rialto
         {
             if (_isFullscreen) return;
             _prevWindowStyle = WindowStyle;
-            _prevWindowState = WindowState;
+            _prevWindowState = WindowState == WindowState.Minimized ? WindowState.Normal : WindowState;
             _prevResizeMode = ResizeMode;
 
             _togglingFullscreen = true;
@@ -1566,7 +1597,9 @@ namespace Rialto
                 if (_loginView != null) _loginView.StopTimers();
                 if (_playerOverlay != null)
                 {
+                    _playerOverlay.FlushPendingPrefs();
                     if (_playerOpen) _playerOverlay.SaveProgressNow();
+                    _playerOverlay.AllowTrueClose();
                     _playerOverlay.Close();
                 }
                 if (_mpvHost != null) { _mpvHost.CancelPreparation(); _mpvHost.Shutdown(); }

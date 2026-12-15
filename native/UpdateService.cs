@@ -46,7 +46,7 @@ namespace Rialto
 
     public static class UpdateService
     {
-        public const string CurrentVersion = "1.0.1";
+        public const string CurrentVersion = "1.1.0";
         public const string RepoOwner = "GeniusNefelibata";
         public const string RepoName = "RIALTO";
         public const string RepoUrl = "https://github.com/GeniusNefelibata/RIALTO";
@@ -93,7 +93,18 @@ namespace Rialto
                             var arr = serList.DeserializeObject(arrJson) as object[];
                             if (arr == null || arr.Length == 0)
                                 throw new Exception("仓库暂未发布任何 Release 版本");
-                            return ParseReleaseDict(arr[0] as Dictionary<string, object>);
+                            Dictionary<string, object> chosenRel = null;
+                            foreach (var relObj in arr)
+                            {
+                                var rd = relObj as Dictionary<string, object>;
+                                if (rd == null) continue;
+                                if (JsonHelper.Bool(rd, "draft", false) || JsonHelper.Bool(rd, "prerelease", false)) continue;
+                                chosenRel = rd;
+                                break;
+                            }
+                            if (chosenRel == null)
+                                throw new Exception("仓库暂未发布任何正式 Release 版本");
+                            return ParseReleaseDict(chosenRel);
                         }
                     }
                     else
@@ -137,16 +148,21 @@ namespace Rialto
                     string url = JsonHelper.Str(a, "browser_download_url");
                     if (string.IsNullOrEmpty(url)) continue;
 
-                    if (lower == "sha256sums.txt" || lower.Contains("sha256"))
+                    if (lower == "sha256sums.txt")
+                    {
+                        info.Sha256Url = url;
+                        continue;
+                    }
+                    if (lower.Contains("sha256") && string.IsNullOrEmpty(info.Sha256Url))
                     {
                         info.Sha256Url = url;
                         continue;
                     }
                     if (lower.EndsWith(".zip"))
                     {
-                        if (lower.Contains("win"))
+                        if (lower.Contains("win") && winAsset == null)
                             winAsset = a;
-                        else if (!lower.Contains("mac") && !lower.Contains("darwin") && !lower.Contains("android") && !lower.Contains("ios") && fallbackZip == null)
+                        else if (!lower.Contains("mac") && !lower.Contains("darwin") && !lower.Contains("linux") && !lower.Contains("android") && !lower.Contains("ios") && fallbackZip == null)
                             fallbackZip = a;
                     }
                 }
@@ -221,90 +237,101 @@ namespace Rialto
             string zipPath = Path.Combine(workRoot, "update.zip");
             string extractDir = Path.Combine(workRoot, "extracted");
             Directory.CreateDirectory(workRoot);
-
-            using (var client = CreateClient(300))
+            bool succeeded = false;
+            try
             {
-                if (progress != null)
-                    progress.Report(new UpdateProgress { Stage = "正在连接 GitHub 下载安装包…", Percent = 0 });
-
-                using (var resp = await client.GetAsync(info.AssetUrl, HttpCompletionOption.ResponseHeadersRead, ct))
+                using (var client = CreateClient(300))
                 {
-                    if (!resp.IsSuccessStatusCode)
-                        throw new Exception("下载安装包失败（HTTP " + (int)resp.StatusCode + "）");
+                    if (progress != null)
+                        progress.Report(new UpdateProgress { Stage = "正在连接 GitHub 下载安装包…", Percent = 0 });
 
-                    long total = resp.Content.Headers.ContentLength ?? info.AssetSize;
-                    long received = 0;
-                    var buffer = new byte[65536];
-                    var sw = Stopwatch.StartNew();
-                    long lastReportMs = 0;
-
-                    using (var netStream = await resp.Content.ReadAsStreamAsync())
-                    using (var fs = File.Create(zipPath))
+                    using (var resp = await client.GetAsync(info.AssetUrl, HttpCompletionOption.ResponseHeadersRead, ct))
                     {
-                        while (true)
-                        {
-                            int n = await netStream.ReadAsync(buffer, 0, buffer.Length, ct);
-                            if (n <= 0) break;
-                            await fs.WriteAsync(buffer, 0, n, ct);
-                            received += n;
+                        if (!resp.IsSuccessStatusCode)
+                            throw new Exception("下载安装包失败（HTTP " + (int)resp.StatusCode + "）");
 
-                            long nowMs = sw.ElapsedMilliseconds;
-                            if (progress != null && (nowMs - lastReportMs > 120 || (total > 0 && received >= total)))
+                        long total = resp.Content.Headers.ContentLength ?? info.AssetSize;
+                        long received = 0;
+                        var buffer = new byte[65536];
+                        var sw = Stopwatch.StartNew();
+                        long lastReportMs = 0;
+
+                        using (var netStream = await resp.Content.ReadAsStreamAsync())
+                        using (var fs = File.Create(zipPath))
+                        {
+                            while (true)
                             {
-                                lastReportMs = nowMs;
-                                double pct = total > 0 ? Math.Min(100.0, received * 100.0 / total) : 0;
-                                progress.Report(new UpdateProgress
+                                int n = await netStream.ReadAsync(buffer, 0, buffer.Length, ct);
+                                if (n <= 0) break;
+                                await fs.WriteAsync(buffer, 0, n, ct);
+                                received += n;
+
+                                long nowMs = sw.ElapsedMilliseconds;
+                                if (progress != null && (nowMs - lastReportMs > 120 || (total > 0 && received >= total)))
                                 {
-                                    Stage = "正在下载 " + info.AssetName,
-                                    BytesReceived = received,
-                                    TotalBytes = total,
-                                    Percent = pct
-                                });
+                                    lastReportMs = nowMs;
+                                    double pct = total > 0 ? Math.Min(100.0, received * 100.0 / total) : 0;
+                                    progress.Report(new UpdateProgress
+                                    {
+                                        Stage = "正在下载 " + info.AssetName,
+                                        BytesReceived = received,
+                                        TotalBytes = total,
+                                        Percent = pct
+                                    });
+                                }
                             }
+                        }
+                    }
+
+                    // Fail-closed SHA-256 verification whenever Release publishes SHA256SUMS.txt
+                    if (!string.IsNullOrEmpty(info.Sha256Url))
+                    {
+                        if (progress != null)
+                            progress.Report(new UpdateProgress { Stage = "正在校验 SHA-256 完整性…", Percent = 100 });
+                        using (var shaResp = await client.GetAsync(info.Sha256Url, ct))
+                        {
+                            if (!shaResp.IsSuccessStatusCode)
+                                throw new Exception("无法下载 SHA-256 校验文件（HTTP " + (int)shaResp.StatusCode + "），已中止更新。");
+                            string sums = await shaResp.Content.ReadAsStringAsync();
+                            string expected = FindExpectedSha256(sums, info.AssetName);
+                            if (string.IsNullOrEmpty(expected))
+                                throw new Exception("SHA-256 校验清单中未找到对应安装包条目，已中止更新。");
+                            string actual = ComputeSha256(zipPath);
+                            if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+                                throw new Exception("SHA-256 校验不匹配，安装包可能下载不完整，请重试。");
                         }
                     }
                 }
 
-                // Fail-closed SHA-256 verification whenever Release publishes SHA256SUMS.txt
-                if (!string.IsNullOrEmpty(info.Sha256Url))
+                if (progress != null)
+                    progress.Report(new UpdateProgress { Stage = "正在解压安装包…", Percent = 100 });
+
+                await Task.Run(delegate
                 {
-                    if (progress != null)
-                        progress.Report(new UpdateProgress { Stage = "正在校验 SHA-256 完整性…", Percent = 100 });
-                    using (var shaResp = await client.GetAsync(info.Sha256Url, ct))
-                    {
-                        if (!shaResp.IsSuccessStatusCode)
-                            throw new Exception("无法下载 SHA-256 校验文件（HTTP " + (int)shaResp.StatusCode + "），已中止更新。");
-                        string sums = await shaResp.Content.ReadAsStringAsync();
-                        string expected = FindExpectedSha256(sums, info.AssetName);
-                        if (string.IsNullOrEmpty(expected))
-                            throw new Exception("SHA-256 校验清单中未找到对应安装包条目，已中止更新。");
-                        string actual = ComputeSha256(zipPath);
-                        if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
-                            throw new Exception("SHA-256 校验不匹配，安装包可能下载不完整，请重试。");
-                    }
+                    ExtractZipSafe(zipPath, extractDir, ct);
+                }, ct);
+
+                string payloadDir = FindPayloadDirectory(extractDir);
+                if (string.IsNullOrEmpty(payloadDir))
+                    throw new Exception("安装包中未找到 RIALTO.exe，无法自动更新。");
+
+                // Never overwrite user's personal userdata folder even if a zip ever contained one
+                string stagedUserData = Path.Combine(payloadDir, "userdata");
+                if (Directory.Exists(stagedUserData))
+                {
+                    try { Directory.Delete(stagedUserData, true); } catch { }
+                }
+
+                succeeded = true;
+                return new StagedUpdate { WorkRoot = workRoot, PayloadDir = payloadDir };
+            }
+            finally
+            {
+                if (!succeeded)
+                {
+                    try { if (Directory.Exists(workRoot)) Directory.Delete(workRoot, true); } catch { }
                 }
             }
-
-            if (progress != null)
-                progress.Report(new UpdateProgress { Stage = "正在解压安装包…", Percent = 100 });
-
-            await Task.Run(delegate
-            {
-                ExtractZipSafe(zipPath, extractDir, ct);
-            }, ct);
-
-            string payloadDir = FindPayloadDirectory(extractDir);
-            if (string.IsNullOrEmpty(payloadDir))
-                throw new Exception("安装包中未找到 RIALTO.exe，无法自动更新。");
-
-            // Never overwrite user's personal userdata folder even if a zip ever contained one
-            string stagedUserData = Path.Combine(payloadDir, "userdata");
-            if (Directory.Exists(stagedUserData))
-            {
-                try { Directory.Delete(stagedUserData, true); } catch { }
-            }
-
-            return new StagedUpdate { WorkRoot = workRoot, PayloadDir = payloadDir };
         }
 
         private static void ExtractZipSafe(string zipPath, string extractDir, CancellationToken ct)
@@ -406,6 +433,7 @@ namespace Rialto
                 "}\r\n" +
                 "Start-Sleep -Milliseconds 400\r\n" +
                 "$srcRoot = [IO.Path]::GetFullPath($SrcDir).TrimEnd('\\', '/') + '\\'\r\n" +
+                "$failed = New-Object System.Collections.Generic.List[string]\r\n" +
                 "Get-ChildItem -LiteralPath $SrcDir -Recurse -File -Force | ForEach-Object {\r\n" +
                 "  $full = [IO.Path]::GetFullPath($_.FullName)\r\n" +
                 "  if (-not $full.StartsWith($srcRoot, [StringComparison]::OrdinalIgnoreCase)) { return }\r\n" +
@@ -414,14 +442,23 @@ namespace Rialto
                 "  $target = Join-Path $DstDir $rel\r\n" +
                 "  $targetDir = Split-Path -Parent $target\r\n" +
                 "  if ($targetDir -and -not (Test-Path -LiteralPath $targetDir)) { New-Item -ItemType Directory -Path $targetDir -Force | Out-Null }\r\n" +
-                "  for ($r = 0; $r -lt 10; $r++) {\r\n" +
+                "  $copied = $false\r\n" +
+                "  for ($r = 0; $r -lt 15; $r++) {\r\n" +
                 "    try {\r\n" +
                 "      Copy-Item -LiteralPath $_.FullName -Destination $target -Force -ErrorAction Stop\r\n" +
+                "      $copied = $true\r\n" +
                 "      break\r\n" +
                 "    } catch {\r\n" +
                 "      Start-Sleep -Milliseconds 400\r\n" +
                 "    }\r\n" +
                 "  }\r\n" +
+                "  if (-not $copied) { $failed.Add($rel) }\r\n" +
+                "}\r\n" +
+                "if ($failed.Count -gt 0) {\r\n" +
+                "  try {\r\n" +
+                "    Add-Type -AssemblyName PresentationFramework\r\n" +
+                "    [System.Windows.MessageBox]::Show(\"部分文件被占用未能替换：`r`n\" + ($failed -join ', ') + \"`r`n`r`n请完全退出 RIALTO 后重新更新。\", 'RIALTO 更新提示', 'OK', 'Warning') | Out-Null\r\n" +
+                "  } catch {}\r\n" +
                 "}\r\n" +
                 "$exe = Join-Path $DstDir 'RIALTO.exe'\r\n" +
                 "if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe -WorkingDirectory $DstDir }\r\n" +
@@ -456,7 +493,7 @@ namespace Rialto
         {
             try
             {
-                string probe = Path.Combine(dir, ".qb-update-probe-" + Guid.NewGuid().ToString("N"));
+                string probe = Path.Combine(dir, ".rialto-update-probe-" + Guid.NewGuid().ToString("N"));
                 File.WriteAllText(probe, "ok");
                 File.Delete(probe);
                 return true;

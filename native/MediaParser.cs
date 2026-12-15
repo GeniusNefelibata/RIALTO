@@ -28,8 +28,14 @@ namespace Rialto
             @"(字幕|外挂|双语|简英|繁英|中英|简中|繁中|简体|繁体|中字|subs?|subtitles?|captions?|ass|srt|pgs|chs|cht|bilingual)",
             RegexOptions.IgnoreCase);
 
-        private static readonly Regex ExtraNoiseRe = new Regex(
-            @"(\b(sample|trailer|teaser|featurette|behind[._\-\s]*the[._\-\s]*scenes?|deleted[._\-\s]*scenes?|making[._\-\s]*of|bonus|extras?|promo|interview|ncop|nced|creditless)\b|预告片?|先导片?|花絮|彩蛋|幕后|制作特辑|访谈|宣传片|片花|试看|样片|菜单|片头|片尾|广告|防走失|加群|公众号|关注|扫码|免责声明)",
+        private static readonly Regex UnambiguousNoiseRe = new Regex(
+            @"(\b(sample|trailer|teaser|featurette|behind[._\-\s]*the[._\-\s]*scenes?|deleted[._\-\s]*scenes?|making[._\-\s]*of|ncop|nced|creditless)\b|预告片?|先导片?|制作特辑|宣传片|片花|试看|样片|防走失|加群|公众号|关注|扫码|免责声明)",
+            RegexOptions.IgnoreCase);
+        private static readonly Regex ExtraFolderOnlyRe = new Regex(
+            @"^(?:[\[【\(（]?\s*(?:extras?|bonus|specials?|featurettes?|behind[._\-\s]*the[._\-\s]*scenes?|deleted[._\-\s]*scenes?|interviews?|trailers?|samples?|promo|花絮|彩蛋|幕后|特辑|制作特辑|预告片?|宣传片|访谈|片头|片尾|广告|菜单)\s*[\]】\)）]?)(?:[\s._\-]*\d{0,2})?$",
+            RegexOptions.IgnoreCase);
+        private static readonly Regex DelimitedExtraSuffixRe = new Regex(
+            @"(?:^|[\s._\-\[\(【（])(花絮|彩蛋|幕后|特辑|片头|片尾|广告|菜单|访谈|bonus|extras?|promo|interview)(?:$|[\s._\-\]\)】）])",
             RegexOptions.IgnoreCase);
         private static readonly Regex ShortOpEdRe = new Regex(
             @"(^|[\s._\-\[\(])(pv|cm|sp|op|ed)\d{0,2}($|[\s._\-\]\)])",
@@ -496,6 +502,31 @@ namespace Rialto
         /// pick the single best clean edition per (Season, Episode) so episode buttons aren't
         /// tripled and auto-next doesn't replay the same episode 3 times.
         /// </summary>
+        private static readonly Regex SplitPartRe = new Regex(
+            @"(?:[\s._\-\[\(【（]+(?:part|pt|cd|disc|disk)\s*0?(\d+)(?:$|[\s._\-\]\)】）])|[\s._\-\[\(【（]+(上|中|下)(?:集|部|半|篇)?(?:$|[\s._\-\]\)】）]))",
+            RegexOptions.IgnoreCase);
+
+        private static string ExtractSplitPartTag(string name)
+        {
+            string stem = SafeGetFileNameWithoutExtension(name);
+            if (string.IsNullOrEmpty(stem)) return "";
+            Match m = SplitPartRe.Match(stem);
+            if (!m.Success) return "";
+            if (m.Groups[1].Success) return "p" + m.Groups[1].Value;
+            if (m.Groups[2].Success) return "cn" + m.Groups[2].Value;
+            return "";
+        }
+
+        private static bool IsValidShortTitle(string cleaned, string raw)
+        {
+            if (string.IsNullOrEmpty(cleaned)) return false;
+            if (cleaned.Length >= 2) return true;
+            char c = cleaned[0];
+            if (c >= '\u4E00' && c <= '\u9FFF') return true;
+            if (char.IsLetterOrDigit(c) && ParseYearFromSegment(raw ?? "").HasValue) return true;
+            return false;
+        }
+
         public static List<MediaFile> DeduplicateTvEpisodes(List<MediaFile> files)
         {
             if (files == null || files.Count <= 1) return files ?? new List<MediaFile>();
@@ -510,7 +541,8 @@ namespace Rialto
                     continue;
                 }
                 string prov = string.IsNullOrEmpty(f.Provider) ? "quark" : f.Provider.ToLowerInvariant();
-                string k = prov + ":" + (f.Season ?? 1) + ":" + f.Episode.Value;
+                string part = ExtractSplitPartTag(f.Name);
+                string k = prov + ":" + (f.Season ?? 1) + ":" + f.Episode.Value + (part.Length > 0 ? (":" + part) : "");
                 MediaFile cur;
                 if (!bestByKey.TryGetValue(k, out cur) || ScoreTvEditionFile(f) > ScoreTvEditionFile(cur))
                 {
@@ -582,9 +614,29 @@ namespace Rialto
             if (PersonalFileRe.IsMatch(baseName)) return true;
             if (PersonalPathRe.IsMatch(fullPath)) return true;
             if (CourseEpRe.IsMatch(baseName) && !TvPathHintRe.IsMatch(fullPath)) return true;
-            if (ExtraNoiseRe.IsMatch(baseName) || ExtraNoiseRe.IsMatch(parentName))
+            if (UnambiguousNoiseRe.IsMatch(baseName) || UnambiguousNoiseRe.IsMatch(parentName))
             {
                 if (vf.Size == 0 || vf.Size < 900L * 1024 * 1024) return true;
+            }
+            if (vf.Size == 0 || vf.Size < 900L * 1024 * 1024)
+            {
+                int? sTmp, eTmp;
+                bool hasExplicitEp = TryParseExplicitSeasonEpisode(baseName, fullPath, out sTmp, out eTmp);
+                // Only drop dedicated extras/bonus folders when the file is NOT an explicit numbered TV episode
+                // (avoids dropping TV series titled `Extras`, `广告狂人`, `菜单`, etc.)
+                if (!hasExplicitEp && ExtraFolderOnlyRe.IsMatch(parentName.Trim()))
+                    return true;
+                // For ambiguous single-word tags (菜单/广告/访谈/bonus/interview), only treat as noise when it appears
+                // AFTER a real title prefix (e.g. `阿凡达.花絮.mkv`), never when it IS the title (`菜单 (2022).mkv`, `Interview with the Vampire.mkv`).
+                if (!hasExplicitEp)
+                {
+                    Match dm = DelimitedExtraSuffixRe.Match(baseName);
+                    if (dm.Success && dm.Index >= 2)
+                    {
+                        string before = baseName.Substring(0, dm.Index).Trim(' ', '.', '_', '-', '[', '(', '【', '（');
+                        if (before.Length >= 2) return true;
+                    }
+                }
             }
             if (ShortOpEdRe.IsMatch(baseName) && (vf.Size == 0 || vf.Size < 450L * 1024 * 1024)) return true;
             return false;
@@ -637,7 +689,8 @@ namespace Rialto
                 int dominant = nonEmpty.GroupBy(delegate(string p) { return p; }).Max(delegate(IGrouping<string, string> g) { return g.Count(); });
                 if (dominant >= nonEmpty.Count * 0.65) return extracted;
 
-                // Support per-episode subtitle filenames (`01 漫长的秋天.mkv`, `02 响亮的名字.mkv`, ...) inside a specific show/season folder!
+                // Support per-episode subtitle filenames (`01 漫长的秋天.mkv`, `02 响亮的名字.mkv`, ...) inside a specific show/season folder,
+                // while avoiding misclassifying numbered movie collections (`/宫崎骏/01 千与千寻.mkv`, `02 龙猫.mkv`) where files are feature-film sized.
                 string parentLeaf = GetLeafName(dirPath);
                 bool hasSeasonOrTvHint = ExtractSeasonFromPath(dirPath) != null || TvPathHintRe.IsMatch(dirPath ?? "");
                 bool isSpecificShowDir = !string.IsNullOrEmpty(parentLeaf)
@@ -645,7 +698,9 @@ namespace Rialto
                     && !CollectionBundleRe.IsMatch(parentLeaf)
                     && !MovieCollectionDirRe.IsMatch(parentLeaf);
                 bool isContiguousSeq = uniq.Count >= 3 && minEp <= 2 && maxEp <= uniq.Count + 4;
-                if ((hasSeasonOrTvHint && minEp <= 5) || (isSpecificShowDir && isContiguousSeq))
+                bool looksLikeFeatureMovies = !hasSeasonOrTvHint && nonEmpty.Count >= 3 && dominant <= 1
+                    && dirFiles.All(delegate(QuarkFileEntry f) { return f.Size >= 1500L * 1024 * 1024; });
+                if ((hasSeasonOrTvHint && minEp <= 5) || (isSpecificShowDir && isContiguousSeq && !looksLikeFeatureMovies))
                     return extracted;
             }
             return null;
@@ -707,10 +762,11 @@ namespace Rialto
             {
                 string seg = segs[i].Trim();
                 if (IsTechnicalOrEditionOnly(seg)) continue;
+                if (isTv && Regex.IsMatch(seg, @"^(?:第\s*(?:\d{1,2}|[一二两三四五六七八九十]+)\s*部|ova|oad|特别篇|番外篇?)$", RegexOptions.IgnoreCase)) continue;
 
                 string cleaned = CleanFolderCandidate(seg, isTv);
                 bool cleanedIsYearTitle = cleaned.Length == 4 && cleaned.All(char.IsDigit) && (cleaned.StartsWith("19") || cleaned.StartsWith("20"));
-                if (cleaned.Length < 2 || (!cleanedIsYearTitle && IsTechnicalOrEditionOnly(cleaned))) continue;
+                if (!IsValidShortTitle(cleaned, seg) || (!cleanedIsYearTitle && cleaned.Length >= 2 && IsTechnicalOrEditionOnly(cleaned))) continue;
 
                 // Prefer inner show/movie folder over user's scan root folder,
                 // BUT remember scan root as fallback when all inner dirs were Season/4K/edition folders!
@@ -740,10 +796,11 @@ namespace Rialto
             int fileScore = ScoreTitleCandidate(fileCand, baseName ?? "");
             bool allDigits = fileCand.Length > 0 && fileCand.All(char.IsDigit);
             bool isYearTitle = allDigits && fileCand.Length == 4 && (fileCand.StartsWith("19") || fileCand.StartsWith("20"));
-            bool isGenericOrEmptyFile = fileCand.Length < 2
-                || (allDigits && !isYearTitle)
+            bool validSingleChar = IsValidShortTitle(fileCand, baseName ?? "");
+            bool isGenericOrEmptyFile = !validSingleChar
+                || (allDigits && !isYearTitle && !validSingleChar)
                 || GenericFileStemRe.IsMatch(fileCand)
-                || IsTechnicalOrEditionOnly(fileCand);
+                || (fileCand.Length >= 2 && IsTechnicalOrEditionOnly(fileCand));
             // In TV folders, filenames starting with a bare episode index (`01 副标题.mkv`, `01.EpisodeName.mkv`) carry an episode subtitle rather than the series name.
             bool isBareEpPrefixedTvFile = isTv && Regex.IsMatch((baseName ?? "").Trim(), @"^0*\d{1,3}(?:[\s._\-]+|$)");
 
@@ -772,11 +829,11 @@ namespace Rialto
 
         private static int ScoreTitleCandidate(string cleaned, string raw)
         {
-            if (string.IsNullOrEmpty(cleaned) || cleaned.Length < 2) return -100;
+            if (!IsValidShortTitle(cleaned, raw)) return -100;
             bool allDigits = cleaned.All(char.IsDigit);
             bool isYearTitle = allDigits && cleaned.Length == 4 && (cleaned.StartsWith("19") || cleaned.StartsWith("20"));
-            if (allDigits && !isYearTitle) return -90;
-            if (!isYearTitle && (GenericFileStemRe.IsMatch(cleaned) || IsTechnicalOrEditionOnly(cleaned))) return -85;
+            if (allDigits && !isYearTitle && cleaned.Length > 1) return -90;
+            if (!isYearTitle && cleaned.Length >= 2 && (GenericFileStemRe.IsMatch(cleaned) || IsTechnicalOrEditionOnly(cleaned))) return -85;
             int sc = 20;
             if (IsObfuscatedText(raw ?? "")) sc -= 60;
             if (CollectionBundleRe.IsMatch(raw ?? "")) sc -= 55;
@@ -887,12 +944,26 @@ namespace Rialto
             for (int i = segs.Length - 1; i >= 0; i--)
             {
                 Match m = Regex.Match(segs[i], @"第\s*(\d{1,2}|[一二两三四五六七八九十]+)\s*季|[Ss]eason\s*0?(\d{1,2})|(?:^|[\s._\-\[])[Ss]0?(\d{1,2})(?:$|[\s._\-\]])");
-                if (!m.Success) continue;
-                string raw = m.Groups[1].Success ? m.Groups[1].Value : (m.Groups[2].Success ? m.Groups[2].Value : m.Groups[3].Value);
-                int val;
-                if (int.TryParse(raw, out val)) return val;
-                int? cn = ParseChineseSeasonNum(raw);
-                if (cn.HasValue) return cn.Value;
+                if (m.Success)
+                {
+                    string raw = m.Groups[1].Success ? m.Groups[1].Value : (m.Groups[2].Success ? m.Groups[2].Value : m.Groups[3].Value);
+                    int val;
+                    if (int.TryParse(raw, out val)) return val;
+                    int? cn = ParseChineseSeasonNum(raw);
+                    if (cn.HasValue) return cn.Value;
+                }
+                if (Regex.IsMatch(segs[i].Trim(), @"^(?:ova|oad|specials?|sp|特别篇|番外篇?)$", RegexOptions.IgnoreCase))
+                    return 0;
+            }
+            // Fallback for Chinese TV shows organized by `第一部` / `第二部` folders (when no `第X季` folder exists)
+            for (int i = segs.Length - 2; i >= 0; i--)
+            {
+                Match mp = Regex.Match(segs[i].Trim(), @"^第\s*(\d{1,2}|[一二两三四五六七八九十]+)\s*部$");
+                if (!mp.Success) continue;
+                int pv;
+                if (int.TryParse(mp.Groups[1].Value, out pv) && pv > 0) return pv;
+                int? pcn = ParseChineseSeasonNum(mp.Groups[1].Value);
+                if (pcn.HasValue && pcn.Value > 0) return pcn.Value;
             }
             return null;
         }

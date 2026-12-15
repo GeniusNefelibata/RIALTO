@@ -190,39 +190,19 @@ namespace Rialto
             return btn;
         }
 
-        public static Button CreateRedButton(string text, string iconName = null, double height = 42, double fontSize = 14)
+        public static void SetButtonText(Button btn, string text)
         {
-            var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            if (!string.IsNullOrEmpty(iconName))
+            if (btn == null) return;
+            var sp = btn.Content as StackPanel;
+            if (sp != null)
             {
-                var ic = MakeIcon(iconName, fontSize + 1, DarkTextBrush);
-                ic.Margin = new Thickness(0, 0, 8, 0);
-                sp.Children.Add(ic);
+                for (int i = sp.Children.Count - 1; i >= 0; i--)
+                {
+                    var tb = sp.Children[i] as TextBlock;
+                    if (tb != null) { tb.Text = text; return; }
+                }
             }
-            sp.Children.Add(new TextBlock
-            {
-                Text = text,
-                FontWeight = FontWeights.Bold,
-                FontSize = fontSize,
-                Foreground = DarkTextBrush,
-                VerticalAlignment = VerticalAlignment.Center
-            });
-
-            var btn = new Button
-            {
-                Content = sp,
-                Height = height,
-                Padding = new Thickness(20, 0, 20, 0),
-                Background = AccentBrush,
-                Foreground = DarkTextBrush,
-                BorderThickness = new Thickness(0),
-                Cursor = System.Windows.Input.Cursors.Hand,
-                Template = RoundedButtonTemplate(height/2)
-            };
-            btn.MouseEnter += delegate { btn.Background = AccentHoverBrush; };
-            btn.MouseLeave += delegate { btn.Background = AccentBrush; };
-            Liquid.Press(btn);
-            return btn;
+            btn.Content = text;
         }
 
         public static Button CreateGlassButton(string text, string iconName = null, double height = 42, double fontSize = 13.5, bool danger = false)

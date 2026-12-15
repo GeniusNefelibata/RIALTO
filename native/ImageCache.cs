@@ -156,7 +156,7 @@ namespace Rialto
                 return;
             }
             var cached=CachedImage(path+"@"+width);
-            if(cached!=null){target.Source=cached;return;}
+            if(cached!=null){StampRequestToken(target);target.Source=cached;return;}
             long token=StampRequestToken(target);
             int started=0;
             DependencyPropertyChangedEventHandler load=null;

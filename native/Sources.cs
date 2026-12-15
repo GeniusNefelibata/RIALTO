@@ -101,7 +101,22 @@ namespace Rialto
             var p=store.GetFileProgress(item.Id,f.Fid);
             var label=item.Kind=="tv"?EpisodeLabel(item,f):"";
             if(p==null || !p.Resumable)
-                return item.Kind=="tv"?new ResumeSummary{Fid=f.Fid,At=r.At,UpNext=true,EpLabel=label}:null;
+            {
+                if (item.Kind != "tv") return null;
+                // If the pinned variant itself is already finished, advance to the next episode instead of replaying it
+                if (p != null && p.Done)
+                {
+                    var eps = MediaParser.CollapseBestEpisodeAcrossProviders(item.Files);
+                    int idx = eps.FindIndex(x => (x.Season ?? 1) == (f.Season ?? 1) && x.Episode == f.Episode);
+                    if (idx >= 0 && idx + 1 < eps.Count)
+                    {
+                        var nxt = SourceChoice.Resolve(item, store, eps[idx + 1]) ?? eps[idx + 1];
+                        return new ResumeSummary { Fid = nxt.Fid, At = Math.Max(r.At, p.At), UpNext = true, EpLabel = EpisodeLabel(item, nxt) };
+                    }
+                    return null;
+                }
+                return new ResumeSummary{Fid=f.Fid,At=r.At,UpNext=true,EpLabel=label};
+            }
             return new ResumeSummary{Fid=f.Fid,Time=p.Time,Duration=p.Duration,At=p.At,EpLabel=label,
                 Pct=p.Duration>0?Math.Min(99,p.Time/p.Duration*100):0,Mins=Math.Max(1,(int)(p.Time/60)),
                 RemainMins=Math.Max(0,(int)Math.Ceiling((p.Duration-p.Time)/60))};
@@ -157,10 +172,23 @@ namespace Rialto
                 int extra=files.Count-groups.Count;
                 if(extra>0)tool(expanded?"收起重复项":"展开重复项  "+extra,"duplicates",()=>{expanded=!expanded;render();});
                 if(tv && slots.Count>1)tool("选择集数  ▾","choose",()=>{
-                    var menu=new ContextMenu();
+                    var menu=new ContextMenu
+                    {
+                        Background = new SolidColorBrush(Color.FromArgb(246, 20, 24, 34)),
+                        BorderBrush = Liquid.Rim,
+                        BorderThickness = new Thickness(1),
+                        Foreground = CinemaTheme.TextBrush,
+                        Padding = new Thickness(4)
+                    };
                     for(int j=0;j<slots.Count;j++){
                         int n=j;
-                        var option=new MenuItem{Header=EpisodeLabel(item,slots[n].First()),IsChecked=n==index};
+                        var option=new MenuItem
+                        {
+                            Header=EpisodeLabel(item,slots[n].First()),
+                            IsChecked=n==index,
+                            Foreground=n==index ? CinemaTheme.Accent2Brush : CinemaTheme.TextBrush,
+                            Background=Brushes.Transparent
+                        };
                         option.Click+=delegate{index=n;expanded=false;render();};
                         menu.Items.Add(option);
                     }

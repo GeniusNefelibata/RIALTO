@@ -22,7 +22,10 @@ Write-Host "Install directory: $installDir"
 # Check if RIALTO.exe is currently running inside the target install directory
 $targetExeCheck = Join-Path $installDir 'RIALTO.exe'
 $running = Get-Process -Name 'RIALTO' -ErrorAction SilentlyContinue | Where-Object {
-    try { $_.Path -ieq $targetExeCheck } catch { $true }
+    try {
+        $p = $_.Path
+        [string]::IsNullOrEmpty($p) -or ($p -ieq $targetExeCheck)
+    } catch { $true }
 }
 if ($running) {
     throw "RIALTO.exe is currently running from $installDir. Please close RIALTO first and run the installer again."
@@ -33,12 +36,15 @@ $rel = Invoke-RestMethod -Uri $apiUrl -Headers @{ 'User-Agent' = 'RIALTO-Install
 $tag = $rel.tag_name
 $asset = $rel.assets | Where-Object { $_.name -match '\.zip$' -and $_.name -match 'win' } | Select-Object -First 1
 if (-not $asset) {
-    $asset = $rel.assets | Where-Object { $_.name -match '\.zip$' } | Select-Object -First 1
+    $asset = $rel.assets | Where-Object { $_.name -match '\.zip$' -and $_.name -notmatch 'mac|darwin|linux|android|ios' } | Select-Object -First 1
 }
 if (-not $asset) {
     throw "No Windows .zip package found in release $tag."
 }
-$shaAsset = $rel.assets | Where-Object { $_.name -match 'sha256' } | Select-Object -First 1
+$shaAsset = $rel.assets | Where-Object { $_.name -ieq 'SHA256SUMS.txt' } | Select-Object -First 1
+if (-not $shaAsset) {
+    $shaAsset = $rel.assets | Where-Object { $_.name -match 'sha256' } | Select-Object -First 1
+}
 
 $tmpRoot = Join-Path ([IO.Path]::GetTempPath()) ('rialto-install-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 $zipPath = Join-Path $tmpRoot $asset.name
@@ -64,19 +70,21 @@ try {
         $expected = ''
         foreach ($line in ($sums -split "`r?`n")) {
             if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$') {
-                if ($Matches[2].Trim() -ieq $asset.name) {
+                $entryLeaf = [System.IO.Path]::GetFileName($Matches[2].Trim())
+                if ($entryLeaf -ieq $asset.name) {
                     $expected = $Matches[1].ToLowerInvariant()
                     break
                 }
             }
         }
-        if (-not [string]::IsNullOrEmpty($expected)) {
-            $actual = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($actual -ne $expected) {
-                throw "SHA-256 mismatch! Expected $expected, got $actual."
-            }
-            Write-Host 'SHA-256 verified OK.' -ForegroundColor Green
+        if ([string]::IsNullOrEmpty($expected)) {
+            throw "SHA-256 checksum entry for $($asset.name) was not found in $($shaAsset.name). Aborting."
         }
+        $actual = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actual -ne $expected) {
+            throw "SHA-256 mismatch! Expected $expected, got $actual."
+        }
+        Write-Host 'SHA-256 verified OK.' -ForegroundColor Green
     }
 
     Write-Host 'Extracting files...'

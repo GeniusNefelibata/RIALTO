@@ -72,11 +72,17 @@ namespace Rialto
             }
         }
 
+        public sealed class StreamRefreshResult
+        {
+            public string Url;
+            public string Cookie;
+        }
+
         private sealed class StreamEntry
         {
             public string Token;
             public volatile string RemoteUrl;
-            public string Cookie;
+            public volatile string Cookie;
             public string UserAgent;
             public string Referer;
             public string Origin;
@@ -86,11 +92,12 @@ namespace Rialto
             public long LastReadChunk = -1;
             public bool Segmented;
             public volatile int Ahead;
-            public Func<CancellationToken, Task<string>> RefreshUrl;
+            public Func<CancellationToken, Task<StreamRefreshResult>> RefreshUrl;
             public readonly SemaphoreSlim RefreshLock = new SemaphoreSlim(1, 1);
             public long LastRefreshMs;
             public int RefreshCooldownMs = 12000;
             public readonly Dictionary<long, CancellationTokenSource> Speculative = new Dictionary<long, CancellationTokenSource>();
+            public readonly Dictionary<long, CancellationTokenSource> DemandSources = new Dictionary<long, CancellationTokenSource>();
             public readonly object CacheLock = new object();
             public byte[] HeaderCache; // bytes 0 .. HeaderCache.Length-1
             public long TailCacheStart = -1;
@@ -105,8 +112,8 @@ namespace Rialto
         public static LocalStreamProxy Instance { get { return _lazy.Value; } }
 
         private readonly HttpClient _http;
-        // Reserve two independent slots for uncached seeks, even when the speculative queue is full.
-        private readonly SemaphoreSlim _readerSlots = new SemaphoreSlim(2, 2);
+        // Reserve independent slots for uncached seeks and hedged retries so rapid seeks cannot starve active playback.
+        private readonly SemaphoreSlim _readerSlots = new SemaphoreSlim(4, 4);
         private readonly SemaphoreSlim _accelSlots = new SemaphoreSlim(MAX_ACCEL_CONCURRENCY, MAX_ACCEL_CONCURRENCY);
         private readonly ConcurrentDictionary<string, StreamEntry> _entries = new ConcurrentDictionary<string, StreamEntry>(StringComparer.Ordinal);
         private readonly object _startLock = new object();
@@ -204,6 +211,8 @@ namespace Rialto
                         old.TailCache = null;
                         old.Chunks.Clear();
                         old.InFlight.Clear();
+                        old.Speculative.Clear();
+                        old.DemandSources.Clear();
                         old.Lru.Clear();
                     }
                 }
@@ -218,7 +227,7 @@ namespace Rialto
             string origin,
             long knownSize = 0,
             string ext = "mkv",
-            Func<CancellationToken, Task<string>> refreshUrl = null,
+            Func<CancellationToken, Task<StreamRefreshResult>> refreshUrl = null,
             bool prefetchTail = false)
         {
             EnsureStarted();
@@ -265,6 +274,7 @@ namespace Rialto
                 {
                     cts.CancelAfter(CONNECT_TIMEOUT_MS);
                     using (var res = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false))
+                    using (cts.Token.Register(delegate { try { res.Dispose(); } catch { } }))
                     {
                         if (res.StatusCode != HttpStatusCode.PartialContent && res.StatusCode != HttpStatusCode.OK) return;
                         using (var s = await res.Content.ReadAsStreamAsync().ConfigureAwait(false))
@@ -320,10 +330,12 @@ namespace Rialto
                 using (var refreshCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
                 {
                     refreshCts.CancelAfter(8000);
-                    string fresh = await entry.RefreshUrl(refreshCts.Token).ConfigureAwait(false);
-                    if (!string.IsNullOrEmpty(fresh))
+                    StreamRefreshResult fresh = await entry.RefreshUrl(refreshCts.Token).ConfigureAwait(false);
+                    if (fresh != null && !string.IsNullOrEmpty(fresh.Url))
                     {
-                        entry.RemoteUrl = fresh;
+                        entry.RemoteUrl = fresh.Url;
+                        if (!string.IsNullOrEmpty(fresh.Cookie))
+                            entry.Cookie = fresh.Cookie;
                         entry.LastRefreshMs = JsonHelper.NowMs();
                         return true;
                     }
@@ -617,6 +629,13 @@ namespace Rialto
                                         available = await waitTask.ConfigureAwait(false);
                                     }
 
+                                    if (available <= (offset - activeBase) && activeRead != demand && !ct.IsCancellationRequested)
+                                    {
+                                        // Hedged reader failed mid-chunk; fall back to the original demand chunk before aborting.
+                                        activeRead = demand;
+                                        activeBase = 0;
+                                        available = await activeRead.AvailableAsync(offset).ConfigureAwait(false);
+                                    }
                                     if (available < 0 && !ct.IsCancellationRequested)
                                     {
                                         activeRead = GetOrFetchChunk(entry, chunkIdx);
@@ -686,10 +705,12 @@ namespace Rialto
 
             try
             {
-                for (int attempt = 0; attempt < 3 && pos <= directEnd && !ct.IsCancellationRequested; attempt++)
+                int attempt = 0;
+                while (attempt < 3 && pos <= directEnd && !ct.IsCancellationRequested)
                 {
                     bool shouldRetry = false;
                     bool refreshedNow = false;
+                    bool madeProgress = false;
                     string urlSnap = entry.RemoteUrl;
                     using (var req = BuildUpstreamRequest(entry, pos, directEnd))
                     using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
@@ -710,7 +731,7 @@ namespace Rialto
                         if (sendFailed)
                         {
                             if (attempt >= 1) refreshedNow = await TryRefreshUrlAsync(entry, urlSnap, ct).ConfigureAwait(false);
-                            shouldRetry = (attempt < 2 && (!headersSent || refreshedNow));
+                            shouldRetry = (attempt < 2);
                         }
 
                         if (res != null)
@@ -732,7 +753,7 @@ namespace Rialto
                                 {
                                     if (IsAuthOrExpiredStatus(res.StatusCode))
                                         refreshedNow = await TryRefreshUrlAsync(entry, urlSnap, ct).ConfigureAwait(false);
-                                    shouldRetry = (attempt < 2 && (!headersSent || refreshedNow));
+                                    shouldRetry = (attempt < 2 && (refreshedNow || !IsAuthOrExpiredStatus(res.StatusCode)));
                                 }
                                 else
                                 {
@@ -761,6 +782,7 @@ namespace Rialto
                                                 break;
                                             }
                                             if (n <= 0) break;
+                                            madeProgress = true;
 
                                             // Passively capture header/tail into RAM without delaying playback
                                             if (headBuf != null && headBuf.Length < HEADER_CACHE_MAX)
@@ -807,7 +829,8 @@ namespace Rialto
 
                                     if (detached) return -1;
                                     if (pos > directEnd) return pos;
-                                    // Retry at the first missing byte, including a disconnect immediately after headers.
+                                    // Retry at the first missing byte; reset consecutive error counter whenever forward progress was made.
+                                    if (madeProgress) attempt = 0;
                                     shouldRetry = (attempt < 2 && !ct.IsCancellationRequested);
                                 }
                             }
@@ -815,9 +838,10 @@ namespace Rialto
                     }
 
                     if (!shouldRetry) break;
+                    if (!madeProgress) attempt++;
                     if (!refreshedNow)
                     {
-                        try { await Task.Delay(attempt == 0 ? 100 : 250, ct).ConfigureAwait(false); } catch { break; }
+                        try { await Task.Delay(attempt <= 1 ? 120 : 300, ct).ConfigureAwait(false); } catch { break; }
                     }
                 }
 
@@ -912,29 +936,47 @@ namespace Rialto
 
         private async Task<bool> ProbeSizeAsync(StreamEntry entry, CancellationToken ct)
         {
-            try
+            for (int attempt = 0; attempt < 2; attempt++)
             {
-                using (var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                try
                 {
-                    probeCts.CancelAfter(12000);
-                    using (var req = BuildUpstreamRequest(entry, 0, 65535))
-                    using (var res = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, probeCts.Token).ConfigureAwait(false))
+                    string urlSnap = entry.RemoteUrl;
+                    using (var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
                     {
-                        if (!res.IsSuccessStatusCode) return false;
-                        if (res.Content.Headers.ContentRange != null && res.Content.Headers.ContentRange.Length.HasValue)
-                            entry.TotalSize = res.Content.Headers.ContentRange.Length.Value;
-                        else if (res.Content.Headers.ContentLength.HasValue)
-                            entry.TotalSize = res.Content.Headers.ContentLength.Value;
-                        if (res.Content.Headers.ContentType != null && !string.IsNullOrEmpty(res.Content.Headers.ContentType.MediaType))
-                            entry.ContentType = res.Content.Headers.ContentType.MediaType;
-                        return entry.TotalSize > 0;
+                        probeCts.CancelAfter(12000);
+                        using (var req = BuildUpstreamRequest(entry, 0, 65535))
+                        using (var res = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, probeCts.Token).ConfigureAwait(false))
+                        {
+                            if (!res.IsSuccessStatusCode)
+                            {
+                                if (attempt == 0 && IsAuthOrExpiredStatus(res.StatusCode) &&
+                                    await TryRefreshUrlAsync(entry, urlSnap, ct).ConfigureAwait(false))
+                                    continue;
+                                return false;
+                            }
+                            if (res.Content.Headers.ContentRange != null && res.Content.Headers.ContentRange.Length.HasValue)
+                                entry.TotalSize = res.Content.Headers.ContentRange.Length.Value;
+                            else if (res.StatusCode == HttpStatusCode.OK && res.Content.Headers.ContentLength.HasValue)
+                                entry.TotalSize = res.Content.Headers.ContentLength.Value;
+                            if (res.Content.Headers.ContentType != null && !string.IsNullOrEmpty(res.Content.Headers.ContentType.MediaType))
+                                entry.ContentType = res.Content.Headers.ContentType.MediaType;
+                            if (entry.TotalSize > 0)
+                            {
+                                entry.Ahead = entry.TotalSize >= 8L * 1024 * 1024 * 1024 ? 8 : (entry.TotalSize >= 2L * 1024 * 1024 * 1024 ? 4 : 2);
+                                entry.ChunkSize = entry.TotalSize >= 32L * 1024 * MIB ? 6 * MIB : 4 * MIB;
+                                entry.Segmented = entry.TotalSize >= 64L * 1024 * 1024;
+                                return true;
+                            }
+                            return false;
+                        }
                     }
                 }
+                catch
+                {
+                    return false;
+                }
             }
-            catch
-            {
-                return false;
-            }
+            return false;
         }
 
         private HttpRequestMessage BuildUpstreamRequest(StreamEntry entry, long start, long end)
@@ -972,6 +1014,8 @@ namespace Rialto
             {
                 foreach (var pair in entry.Speculative)
                     if (Math.Abs(pair.Key - next) > PREFETCH_AHEAD + 1) obsolete.Add(pair.Value);
+                foreach (var pair in entry.DemandSources)
+                    if (Math.Abs(pair.Key - next) > PREFETCH_AHEAD + 2) obsolete.Add(pair.Value);
             }
             foreach (var source in obsolete)
                 try { source.Cancel(); } catch (ObjectDisposedException) { }
@@ -1016,24 +1060,26 @@ namespace Rialto
 
                 long start = HEADER_CACHE_MAX + (chunkIdx - 1) * entry.ChunkSize;
                 long end = Math.Min(entry.TotalSize - 1, start + entry.ChunkSize - 1);
-                var source = speculative ? CancellationTokenSource.CreateLinkedTokenSource(entry.Cts.Token) : null;
-                if (source != null) entry.Speculative[chunkIdx] = source;
+                var source = CancellationTokenSource.CreateLinkedTokenSource(entry.Cts.Token);
+                if (speculative) entry.Speculative[chunkIdx] = source;
+                else entry.DemandSources[chunkIdx] = source;
                 var read = new ChunkRead();
-                read.Complete = FetchAndStoreChunkAsync(entry, chunkIdx, start, end, source, read);
+                read.Complete = FetchAndStoreChunkAsync(entry, chunkIdx, start, end, source, speculative, read);
                 if (!read.Complete.IsCompleted) entry.InFlight[chunkIdx] = read;
                 return read;
             }
         }
 
-        private async Task<byte[]> FetchAndStoreChunkAsync(StreamEntry entry, long chunkIdx, long start, long end, CancellationTokenSource source, ChunkRead read)
+        private async Task<byte[]> FetchAndStoreChunkAsync(StreamEntry entry, long chunkIdx, long start, long end, CancellationTokenSource source, bool speculative, ChunkRead read)
         {
             try
             {
-                byte[] data = await FetchRangeBytesAsync(entry, start, end, read, source == null ? _readerSlots : _accelSlots, source == null ? entry.Cts.Token : source.Token).ConfigureAwait(false);
+                byte[] data = await FetchRangeBytesAsync(entry, start, end, read, speculative ? _accelSlots : _readerSlots, source.Token).ConfigureAwait(false);
                 lock (entry.CacheLock)
                 {
                     entry.InFlight.Remove(chunkIdx);
                     entry.Speculative.Remove(chunkIdx);
+                    entry.DemandSources.Remove(chunkIdx);
                     if (data != null && data.Length > 0)
                     {
                         entry.Chunks[chunkIdx] = data;
@@ -1062,14 +1108,19 @@ namespace Rialto
                         }
                     }
                 }
-                return data == null && source != null && source.IsCancellationRequested ? CancelledRange : data;
+                return data == null && source.IsCancellationRequested ? CancelledRange : data;
             }
             catch
             {
-                lock (entry.CacheLock) { entry.InFlight.Remove(chunkIdx); entry.Speculative.Remove(chunkIdx); }
+                lock (entry.CacheLock)
+                {
+                    entry.InFlight.Remove(chunkIdx);
+                    entry.Speculative.Remove(chunkIdx);
+                    entry.DemandSources.Remove(chunkIdx);
+                }
                 return null;
             }
-            finally { if (source != null) source.Dispose(); }
+            finally { source.Dispose(); }
         }
 
         private async Task<byte[]> FetchRangeBytesAsync(StreamEntry entry, long start, long end, ChunkRead read, SemaphoreSlim slots, CancellationToken ct)

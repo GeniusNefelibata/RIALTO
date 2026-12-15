@@ -125,7 +125,8 @@ namespace Rialto
             {
                 string t = (q ?? "").Trim(' ', '-', '_', '.', ':', '：', '/', '|');
                 t = Regex.Replace(t, @"\s{2,}", " ");
-                if (t.Length >= 2 && seen.Add(t)) list.Add(t);
+                bool okLen = t.Length >= 2 || (t.Length == 1 && (char.IsLetterOrDigit(t[0]) || (t[0] >= '\u4E00' && t[0] <= '\u9FFF')));
+                if (okLen && seen.Add(t)) list.Add(t);
             };
 
             string baseQ = (rawTitle ?? "").Trim();
@@ -1208,6 +1209,12 @@ namespace Rialto
         {
             string k = EnPosterCooldownKey(item);
             if (string.IsNullOrEmpty(k)) return;
+            MarkOverseasPosterFailedKey(k);
+        }
+
+        private void MarkOverseasPosterFailedKey(string k)
+        {
+            if (string.IsNullOrEmpty(k)) return;
             Dictionary<string, long> snap;
             lock (_cooldownLock)
             {
@@ -1895,16 +1902,26 @@ namespace Rialto
                     localCover = await DownloadCoverAsync(r.Id, fallbackImg, ct).ConfigureAwait(false);
                 if (wantedOverseasPoster && !gotEnPoster)
                 {
-                    // Remember overseas poster lookup failure so subsequent syncs don't waste time re-querying
-                    var tmpMeta = new MediaMeta { OriginalTitle = r.OriginalTitle, Year = r.Year ?? item.Year };
-                    var prevMeta = item.Meta;
-                    item.Meta = tmpMeta;
-                    MarkOverseasPosterFailed(item);
-                    item.Meta = prevMeta;
+                    // Remember overseas poster lookup failure without mutating live item.Meta
+                    string failKey = "en:" + (r.OriginalTitle ?? "") + "|" + (r.Year ?? item.Year ?? 0);
+                    MarkOverseasPosterFailedKey(failKey);
                 }
             }
             if (!string.IsNullOrEmpty(localCover))
                 ImageCache.Invalidate(localCover);
+
+            // Protect against a background auto-match worker overwriting a user's ManualLocked edit made mid-scan
+            if (!isManualPick && item.ManualLocked)
+            {
+                if (!string.IsNullOrEmpty(localCover) && !string.IsNullOrEmpty(chosenPosterUrl))
+                {
+                    item.Cover = "/covers/" + Path.GetFileName(localCover);
+                    item.CoverRemote = chosenPosterUrl;
+                    if (item.Meta != null) { item.Meta.Cover = item.Cover; item.Meta.CoverUrl = chosenPosterUrl; item.Meta.CoverRemote = chosenPosterUrl; }
+                    item.UpdatedAt = JsonHelper.NowMs();
+                }
+                return;
+            }
 
             if(item.Meta!=null && !string.IsNullOrEmpty(r.Id) && item.Meta.DoubanId==r.Id && !string.IsNullOrWhiteSpace(item.Meta.Intro))r.Intro=item.Meta.Intro;
             item.Meta = new MediaMeta
@@ -1959,11 +1976,11 @@ namespace Rialto
 
             return _inFlightCovers.GetOrAdd(key, delegate(string k)
             {
-                return DownloadCoverCoreAsync(k, dest, url);
+                return DownloadCoverCoreAsync(k, dest, url, ct);
             });
         }
 
-        private async Task<string> DownloadCoverCoreAsync(string key, string dest, string url)
+        private async Task<string> DownloadCoverCoreAsync(string key, string dest, string url, CancellationToken ct)
         {
             string tmp = null;
             try
@@ -1973,7 +1990,7 @@ namespace Rialto
                     req.Headers.TryAddWithoutValidation("User-Agent", QuarkClient.WEB_UA);
                     if (url.Contains("douban")) req.Headers.TryAddWithoutValidation("Referer", "https://movie.douban.com/");
                     else if (url.Contains("pipi.cn") || url.Contains("meituan")) req.Headers.TryAddWithoutValidation("Referer", "https://m.maoyan.com/");
-                    using (var res = await _http.SendAsync(req).ConfigureAwait(false))
+                    using (var res = await _http.SendAsync(req, ct).ConfigureAwait(false))
                     {
                         if (!res.IsSuccessStatusCode) return "";
                         byte[] bytes = await res.Content.ReadAsByteArrayAsync().ConfigureAwait(false);

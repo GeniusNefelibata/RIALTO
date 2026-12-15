@@ -241,7 +241,8 @@ namespace Rialto
 
         private readonly AppStore _store;
         private readonly HttpClient _http;
-        private readonly JavaScriptSerializer _json;
+        private static readonly ThreadLocal<JavaScriptSerializer> _json =
+            new ThreadLocal<JavaScriptSerializer>(() => new JavaScriptSerializer { MaxJsonLength = 64 * 1024 * 1024 });
         private readonly object _cacheLock = new object();
         private readonly Dictionary<string, PlayStreamInfo> _streamCache = new Dictionary<string, PlayStreamInfo>();
         private readonly Dictionary<string, Tuple<string, string, long>> _dlCache = new Dictionary<string, Tuple<string, string, long>>();
@@ -256,7 +257,6 @@ namespace Rialto
         public Netdisk115Client(AppStore store)
         {
             _store = store;
-            _json = new JavaScriptSerializer { MaxJsonLength = 64 * 1024 * 1024 };
             Cookie = NormalizeCookie(store.Config.Cookies115);
 
             var handler = new HttpClientHandler
@@ -401,19 +401,22 @@ namespace Rialto
         {
             if (needAuth && !HasCookie())
                 throw new Netdisk115AuthException("请先登录 115 网盘账号");
+            int reqGen;
+            string reqCookie;
+            lock (_cookieLock) { reqGen = _authGen; reqCookie = Cookie; }
             await WaitThrottleAsync(ct).ConfigureAwait(false);
             using (var req = new HttpRequestMessage(HttpMethod.Get, url))
             {
                 req.Headers.TryAddWithoutValidation("User-Agent", ua);
                 req.Headers.TryAddWithoutValidation("Referer", REFERER_115);
                 req.Headers.TryAddWithoutValidation("Accept", "application/json, text/plain, */*");
-                if (needAuth && !string.IsNullOrEmpty(Cookie))
-                    req.Headers.TryAddWithoutValidation("Cookie", Cookie);
+                if (needAuth && !string.IsNullOrEmpty(reqCookie))
+                    req.Headers.TryAddWithoutValidation("Cookie", reqCookie);
                 using (var res = await _http.SendAsync(req, ct).ConfigureAwait(false))
                 {
-                    if (needAuth) MergeSetCookies(res);
+                    if (needAuth) MergeSetCookies(res, reqGen);
                     string txt = await res.Content.ReadAsStringAsync().ConfigureAwait(false);
-                    var dict = _json.DeserializeObject(txt) as Dictionary<string, object>;
+                    var dict = _json.Value.DeserializeObject(txt) as Dictionary<string, object>;
                     if (dict == null) throw new Exception("115 接口返回异常格式");
                     return dict;
                 }
@@ -496,7 +499,7 @@ namespace Rialto
                         using (var res = await _http.SendAsync(req, ct).ConfigureAwait(false))
                         {
                             string txt = await res.Content.ReadAsStringAsync().ConfigureAwait(false);
-                            var loginDict = _json.DeserializeObject(txt) as Dictionary<string, object>;
+                            var loginDict = _json.Value.DeserializeObject(txt) as Dictionary<string, object>;
                             if (JsonHelper.Int(loginDict, "state") != 1)
                                 return new QrPollResult { Status = "failed", Message = JsonHelper.Str(loginDict, "message", "115 登录确认失败") };
                             var ldata = JsonHelper.Dict(loginDict, "data");
@@ -589,7 +592,32 @@ namespace Rialto
                     "&o=user_ptime&asc=0&offset=" + offset +
                     "&show_dir=1&limit=" + limit +
                     "&snap=0&natsort=0&record_open_time=1&format=json&fc_mix=0";
-                var dict = await GetJsonAsync(url, UA_115_BROWSER, true, ct).ConfigureAwait(false);
+                Dictionary<string, object> dict = null;
+                Exception lastErr = null;
+                for (int attempt = 0; attempt < 3; attempt++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    try
+                    {
+                        dict = await GetJsonAsync(url, UA_115_BROWSER, true, ct).ConfigureAwait(false);
+                        lastErr = null;
+                        break;
+                    }
+                    catch (Netdisk115AuthException) { throw; }
+                    catch (OperationCanceledException)
+                    {
+                        if (ct.IsCancellationRequested) throw;
+                        lastErr = new TimeoutException("读取 115 目录超时");
+                    }
+                    catch (Exception ex)
+                    {
+                        lastErr = ex;
+                    }
+                    if (attempt < 2)
+                        await Task.Delay(500 * (attempt + 1), ct).ConfigureAwait(false);
+                }
+                if (dict == null)
+                    throw lastErr ?? new Exception("读取 115 目录失败");
                 if (!JsonHelper.Bool(dict, "state", false))
                 {
                     int errno = JsonHelper.Int(dict, "errNo", JsonHelper.Int(dict, "errno"));
@@ -643,30 +671,39 @@ namespace Rialto
             }
 
             if (!HasCookie()) throw new Netdisk115AuthException("请先登录 115 网盘");
+            int reqGen;
+            string reqCookie;
+            lock (_cookieLock) { reqGen = _authGen; reqCookie = Cookie; }
             await WaitThrottleAsync(ct).ConfigureAwait(false);
 
             string foundUrl = "";
-            string streamCookie = Cookie;
+            string streamCookie = reqCookie;
 
             // 1. Primary: proapi.115.com/app/chrome/downurl with M115 RSA+XOR crypto
             try
             {
                 byte[] key = M115Crypto.GenerateKey();
-                string paramJson = _json.Serialize(new Dictionary<string, string> { { "pickcode", pickCode } });
+                string paramJson = _json.Value.Serialize(new Dictionary<string, string> { { "pickcode", pickCode } });
                 string encoded = M115Crypto.Encode(Encoding.UTF8.GetBytes(paramJson), key);
                 string url = "https://proapi.115.com/app/chrome/downurl?t=" + (JsonHelper.NowMs() / 1000);
                 using (var req = new HttpRequestMessage(HttpMethod.Post, url))
                 {
                     req.Headers.TryAddWithoutValidation("User-Agent", UA_115_BROWSER);
                     req.Headers.TryAddWithoutValidation("Referer", REFERER_115);
-                    req.Headers.TryAddWithoutValidation("Cookie", Cookie);
+                    req.Headers.TryAddWithoutValidation("Cookie", reqCookie);
                     req.Content = new FormUrlEncodedContent(new[] { new KeyValuePair<string, string>("data", encoded) });
                     using (var res = await _http.SendAsync(req, ct).ConfigureAwait(false))
                     {
-                        MergeSetCookies(res);
-                        streamCookie = Cookie;
+                        MergeSetCookies(res, reqGen);
+                        lock (_cookieLock) { streamCookie = reqGen == _authGen ? Cookie : reqCookie; }
                         string txt = await res.Content.ReadAsStringAsync().ConfigureAwait(false);
-                        var respDict = _json.DeserializeObject(txt) as Dictionary<string, object>;
+                        var respDict = _json.Value.DeserializeObject(txt) as Dictionary<string, object>;
+                        if (respDict != null && !JsonHelper.Bool(respDict, "state", false))
+                        {
+                            int eno = JsonHelper.Int(respDict, "errno", JsonHelper.Int(respDict, "errNo"));
+                            if (eno == 99 || eno == 990001)
+                                throw new Netdisk115AuthException("115 登录状态已失效，请重新登录");
+                        }
                         if (respDict != null && JsonHelper.Bool(respDict, "state", false))
                         {
                             string encData = JsonHelper.Str(respDict, "data");
@@ -674,7 +711,7 @@ namespace Rialto
                             {
                                 byte[] decBytes = M115Crypto.Decode(encData, key);
                                 string decJson = Encoding.UTF8.GetString(decBytes);
-                                var map = _json.DeserializeObject(decJson) as Dictionary<string, object>;
+                                var map = _json.Value.DeserializeObject(decJson) as Dictionary<string, object>;
                                 if (map != null)
                                 {
                                     foreach (var kv in map)
@@ -690,6 +727,7 @@ namespace Rialto
                     }
                 }
             }
+            catch (Netdisk115AuthException) { throw; }
             catch (OperationCanceledException) { if (ct.IsCancellationRequested) throw; }
             catch (Exception ex)
             {
@@ -703,33 +741,40 @@ namespace Rialto
                 {
                     await WaitThrottleAsync(ct).ConfigureAwait(false);
                     byte[] key = M115Crypto.GenerateKey();
-                    string paramJson = _json.Serialize(new Dictionary<string, string> { { "pick_code", pickCode } });
+                    string paramJson = _json.Value.Serialize(new Dictionary<string, string> { { "pick_code", pickCode } });
                     string encoded = M115Crypto.Encode(Encoding.UTF8.GetBytes(paramJson), key);
                     string url = "https://proapi.115.com/android/2.0/ufile/download?t=" + (JsonHelper.NowMs() / 1000);
                     using (var req = new HttpRequestMessage(HttpMethod.Post, url))
                     {
                         req.Headers.TryAddWithoutValidation("User-Agent", UA_115_BROWSER);
-                        req.Headers.TryAddWithoutValidation("Cookie", Cookie);
+                        req.Headers.TryAddWithoutValidation("Cookie", reqCookie);
                         req.Content = new FormUrlEncodedContent(new[] { new KeyValuePair<string, string>("data", encoded) });
                         using (var res = await _http.SendAsync(req, ct).ConfigureAwait(false))
                         {
-                            MergeSetCookies(res);
-                            streamCookie = Cookie;
+                            MergeSetCookies(res, reqGen);
+                            lock (_cookieLock) { streamCookie = reqGen == _authGen ? Cookie : reqCookie; }
                             string txt = await res.Content.ReadAsStringAsync().ConfigureAwait(false);
-                            var respDict = _json.DeserializeObject(txt) as Dictionary<string, object>;
-                            if (respDict != null && JsonHelper.Bool(respDict, "state", false))
+                            var respDict = _json.Value.DeserializeObject(txt) as Dictionary<string, object>;
+                            if (respDict != null && !JsonHelper.Bool(respDict, "state", false))
+                        {
+                            int eno = JsonHelper.Int(respDict, "errno", JsonHelper.Int(respDict, "errNo"));
+                            if (eno == 99 || eno == 990001)
+                                throw new Netdisk115AuthException("115 登录状态已失效，请重新登录");
+                        }
+                        if (respDict != null && JsonHelper.Bool(respDict, "state", false))
                             {
                                 string encData = JsonHelper.Str(respDict, "data");
                                 if (!string.IsNullOrEmpty(encData))
                                 {
                                     byte[] decBytes = M115Crypto.Decode(encData, key);
-                                    var info = _json.DeserializeObject(Encoding.UTF8.GetString(decBytes)) as Dictionary<string, object>;
+                                    var info = _json.Value.DeserializeObject(Encoding.UTF8.GetString(decBytes)) as Dictionary<string, object>;
                                     foundUrl = JsonHelper.Str(info, "url");
                                 }
                             }
                         }
                     }
                 }
+                catch (Netdisk115AuthException) { throw; }
                 catch (OperationCanceledException) { if (ct.IsCancellationRequested) throw; }
                 catch (Exception ex)
                 {
@@ -740,9 +785,14 @@ namespace Rialto
             if (string.IsNullOrEmpty(foundUrl))
                 throw new Exception("无法获取 115 原画直链（请确认 115 登录有效或稍后重试）");
 
-            lock (_cacheLock)
+            bool sameAuth;
+            lock (_cookieLock) { sameAuth = (reqGen == _authGen); }
+            if (sameAuth)
             {
-                _dlCache[pickCode] = Tuple.Create(foundUrl, streamCookie, JsonHelper.NowMs() + 10 * 60 * 1000);
+                lock (_cacheLock)
+                {
+                    _dlCache[pickCode] = Tuple.Create(foundUrl, streamCookie, JsonHelper.NowMs() + 10 * 60 * 1000);
+                }
             }
             return Tuple.Create(foundUrl, streamCookie);
         }
@@ -761,6 +811,8 @@ namespace Rialto
                     return cached;
             }
 
+            int streamAuthGen;
+            lock (_cookieLock) { streamAuthGen = _authGen; }
             var variants = new List<VideoVariant>();
 
             // 1. Original direct link (preserves MKV embedded subtitles, multi-audio & Dolby Vision!)
@@ -836,6 +888,8 @@ namespace Rialto
                     }
                 }
             }
+            catch (Netdisk115AuthException) { throw; }
+            catch (OperationCanceledException) { if (ct.IsCancellationRequested) throw; }
             catch (Exception ex)
             {
                 _store.Log("115 files/video warn: " + ex.Message);
@@ -878,7 +932,12 @@ namespace Rialto
                 DefaultResolution = picked.Resolution,
                 ExpiresAt = JsonHelper.NowMs() + 7 * 60 * 1000
             };
-            lock (_cacheLock) { _streamCache[key] = result; }
+            bool streamSameAuth;
+            lock (_cookieLock) { streamSameAuth = (streamAuthGen == _authGen); }
+            if (streamSameAuth)
+            {
+                lock (_cacheLock) { _streamCache[key] = result; }
+            }
             return result;
         }
 
@@ -906,22 +965,28 @@ namespace Rialto
                 sub.LocalPath = cached;
                 return cached;
             }
-            var dl = await GetDownloadUrlWithCookieAsync(pc, false, ct).ConfigureAwait(false);
-            using (var req = new HttpRequestMessage(HttpMethod.Get, dl.Item1))
+            for (int attempt = 0; attempt < 2; attempt++)
             {
-                req.Headers.TryAddWithoutValidation("User-Agent", UA_115_BROWSER);
-                req.Headers.TryAddWithoutValidation("Referer", REFERER_115);
-                if (!string.IsNullOrEmpty(dl.Item2))
-                    req.Headers.TryAddWithoutValidation("Cookie", dl.Item2);
-                using (var res = await _http.SendAsync(req, ct).ConfigureAwait(false))
+                var dl = await GetDownloadUrlWithCookieAsync(pc, attempt > 0, ct).ConfigureAwait(false);
+                using (var req = new HttpRequestMessage(HttpMethod.Get, dl.Item1))
                 {
-                    if (!res.IsSuccessStatusCode) throw new Exception("115 字幕下载失败 HTTP " + (int)res.StatusCode);
-                    byte[] bytes = await res.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
-                    string saved = _store.SaveSubtitleUtf8("115_" + pc, sub.Name, bytes);
-                    sub.LocalPath = saved;
-                    return saved;
+                    req.Headers.TryAddWithoutValidation("User-Agent", UA_115_BROWSER);
+                    req.Headers.TryAddWithoutValidation("Referer", REFERER_115);
+                    if (!string.IsNullOrEmpty(dl.Item2))
+                        req.Headers.TryAddWithoutValidation("Cookie", dl.Item2);
+                    using (var res = await _http.SendAsync(req, ct).ConfigureAwait(false))
+                    {
+                        if ((res.StatusCode == HttpStatusCode.Unauthorized || res.StatusCode == HttpStatusCode.Forbidden) && attempt == 0)
+                            continue;
+                        if (!res.IsSuccessStatusCode) throw new Exception("115 字幕下载失败 HTTP " + (int)res.StatusCode);
+                        byte[] bytes = await res.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+                        string saved = _store.SaveSubtitleUtf8("115_" + pc, sub.Name, bytes);
+                        sub.LocalPath = saved;
+                        return saved;
+                    }
                 }
             }
+            return null;
         }
     }
 }
