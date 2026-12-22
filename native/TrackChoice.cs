@@ -97,7 +97,7 @@ namespace Rialto
             return item.Files.Any(f=>(f.Season??item.Season??1)!=season)?0:1;
         }
 
-        internal static string Language(MpvTrackInfo t)
+        internal static string MetadataLanguage(MpvTrackInfo t)
         {
             var tag=(t.Lang??"").Trim().ToLowerInvariant().Replace('_','-');
             string name=(t.Title??"").ToLowerInvariant();
@@ -129,6 +129,14 @@ namespace Rialto
             }
         }
 
+        internal static string Language(MpvTrackInfo t)
+        {
+            string meta = MetadataLanguage(t);
+            if (t != null && t.Type == "sub" && !string.IsNullOrEmpty(t.DetectedLang) && (meta == "" || meta == "zh"))
+                return t.DetectedLang;
+            return meta;
+        }
+
         static string Role(MpvTrackInfo t)
         {
             var n=(t.Title??"").ToLowerInvariant();
@@ -147,9 +155,47 @@ namespace Rialto
             var n=Regex.Replace((t.Title??"").ToLowerInvariant(),@"[\s._\d-]+","").Trim();
             return n.Length==0?"":AppStore.Sha1Short(n);
         }
+        internal static int TrackOrdinal(MpvTrackInfo t, IEnumerable<MpvTrackInfo> allTracks)
+        {
+            if (t == null || allTracks == null) return 0;
+            string metaLang = MetadataLanguage(t);
+            string sig = Signature(t);
+            string codec = t.Codec ?? "";
+            int ord = 0;
+            foreach (var x in allTracks)
+            {
+                if (x == null || x.Type != t.Type || x.External != t.External) continue;
+                if (MetadataLanguage(x) == metaLang && Signature(x) == sig && (x.Codec ?? "") == codec)
+                {
+                    ord++;
+                    if (ReferenceEquals(x, t) || (t.Id > 0 && x.Id == t.Id)) return ord;
+                }
+            }
+            return 0;
+        }
+
+        internal static bool IsExternalPref(string pref)
+        {
+            if (string.IsNullOrEmpty(pref)) return false;
+            var parts = pref.Split('|');
+            return parts.Length > 5 && parts[5] == "external";
+        }
+
         internal static string Remember(MpvTrackInfo t)
         {
-            return string.Join("|",Language(t),Role(t),Signature(t),t.Codec??"",Original(t)?"orig":"",t.External?"external":"embedded");
+            return Remember(t, null);
+        }
+
+        internal static string Remember(MpvTrackInfo t, IEnumerable<MpvTrackInfo> allTracks)
+        {
+            string sig = Signature(t);
+            string basePref = string.Join("|",Language(t),Role(t),sig,t.Codec??"",Original(t)?"orig":"",t.External?"external":"embedded");
+            if (allTracks != null && !t.External && string.IsNullOrEmpty(sig))
+            {
+                int ord = TrackOrdinal(t, allTracks);
+                if (ord > 0) return basePref + "|#" + ord;
+            }
+            return basePref;
         }
         internal static MpvTrackInfo Cloud(SubtitleTrack sub)
         {
@@ -181,6 +227,11 @@ namespace Rialto
         }
         internal static int Rank(MpvTrackInfo t,string preference)
         {
+            return Rank(t, preference, 0);
+        }
+
+        internal static int Rank(MpvTrackInfo t,string preference,int ordinal)
+        {
             string lang=Language(t), role=Role(t);
             string[] parts=(preference??"").Split('|');
             string wanted=parts[0], wantedRole=parts.Length>1?parts[1]:"main";
@@ -191,13 +242,27 @@ namespace Rialto
             bool match=wanted=="orig"?Original(t):wanted!=""?lang==wanted:exact;
             if (wanted=="dual" && lang=="dual-t")match=true;
             if (audio && !match)return -1;
-            int score=match?200:audio?0:(t.External && lang==""?65:DefaultRank(lang));
+            // When user wants Simplified Chinese ("hans") and content detection confirmed a bitmap PGS track is pure Chinese
+            // (not bilingual, not traditional), treat it as a strong fallback match (190) so it beats bilingual tracks.
+            bool pureZhBitmapFallback = !audio && !match && wanted == "hans" && lang == "zh" &&
+                t.DetectedLang == "zh" && t.DetectedBitmap;
+            int score=match?200:pureZhBitmapFallback?190:audio?0:(t.External && lang==""?65:DefaultRank(lang));
             if (match && role==wantedRole)score+=30;
             if (match && Original(t))score+=3;
             if (match && exact)score+=18;
             if (match && parts.Length>3 && parts[3]==t.Codec)score+=5;
             if (match && parts.Length>4 && parts[4]=="orig" && Original(t))score+=10;
             if (match && parts.Length>5 && parts[5]==(t.External?"external":"embedded"))score+=8;
+            if (ordinal > 0 && parts.Length > 6 && parts[6].Length > 1 && parts[6][0] == '#')
+            {
+                int wantedOrd;
+                if (int.TryParse(parts[6].Substring(1), out wantedOrd) && wantedOrd == ordinal)
+                {
+                    if (match || pureZhBitmapFallback) score += 15;
+                    else if (!audio && lang == "zh" && (wanted == "dual" || wanted == "dual-t" || wanted == "hans" || wanted == "hant" || wanted == "zh"))
+                        score += 6; // early tie-breaker before content probe completes
+                }
+            }
             if (lang=="dual-t")score-=3;
             if (role=="sdh" && wantedRole!="sdh")score-=6;
             if (t.Selected)score++;
@@ -214,8 +279,9 @@ namespace Rialto
 
         internal static MpvTrackInfo Pick(IEnumerable<MpvTrackInfo> tracks,string type,string pref)
         {
-            return tracks.Where(t=>t.Type==type && !t.External)
-                .Select(t=>new { Track=t, Score=Rank(t,pref) }).Where(x=>x.Score>=0)
+            var list = tracks as IList<MpvTrackInfo> ?? (tracks != null ? tracks.ToList() : new List<MpvTrackInfo>());
+            return list.Where(t=>t.Type==type && !t.External)
+                .Select(t=>new { Track=t, Score=Rank(t,pref,TrackOrdinal(t,list)) }).Where(x=>x.Score>=0)
                 .OrderByDescending(x=>x.Score).Select(x=>x.Track).FirstOrDefault();
         }
     }

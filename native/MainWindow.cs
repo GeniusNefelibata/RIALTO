@@ -602,13 +602,17 @@ namespace Rialto
             _mpvIdleWarmed = true;
             try
             {
-                await Task.Delay(1500);
-                if (!IsLoaded || _playerOpen || _mpvHost != null) return;
-                string dll = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "libmpv-2.dll");
-                if (!System.IO.File.Exists(dll)) return;
-                _playerLayer.Visibility = Visibility.Hidden;
-                EnsureVideoHost();
-                _playerLayer.UpdateLayout();
+                await Task.Delay(900);
+                if (!IsLoaded || _playerOpen) return;
+                if (_mpvHost == null)
+                {
+                    string dll = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "libmpv-2.dll");
+                    if (!System.IO.File.Exists(dll)) return;
+                    _playerLayer.Visibility = Visibility.Hidden;
+                    EnsureVideoHost();
+                    _playerLayer.UpdateLayout();
+                }
+                if (_route == "home" && !_playerOpen) PrewarmHomeTop();
             }
             catch { /* cold init on Play remains available */ }
         }
@@ -812,7 +816,8 @@ namespace Rialto
 
         private void OpenDetail(MediaItem item)
         {
-            CancelDetailWarmup();
+            CancelHoverPrewarm();
+            if (!IsItemPrepared(item)) CancelDetailWarmup();
             if (item == null) return;
             RecordVisit("detail",item.Id,_searchQuery);
             bool related=_route=="detail";
@@ -872,6 +877,7 @@ namespace Rialto
                 _pageHost.Content = MainViews.BuildHomeView(
                     _store, _meta, _scanner.IsRunning,
                     OpenDetail, OpenPlayer, Navigate, PickFolderAndScan, ScanEntireDrive, delegate { TriggerScanSmart(); });
+                if (!historyRefresh && _mpvHost != null && _mpvHost.IsReady) PrewarmHomeTop();
             }
             else if (_route == "movies" || _route == "tv" || _route == "search" || _route=="library")
             {
@@ -1205,13 +1211,114 @@ namespace Rialto
         }
 
         private int _prepareGeneration;
+        private bool IsItemPrepared(MediaItem item)
+        {
+            if (item == null || _mpvHost == null) return false;
+            var resume = MainViews.PrimaryResume(item, _store);
+            var target = resume != null ? item.Files.Find(f => f.Fid == resume.Fid) : null;
+            if (target == null) target = SourceChoice.Primary(item, _store);
+            return target != null && _mpvHost.HasPreparedFile(target.Fid);
+        }
+
         private void CancelDetailWarmup()
         {
+            CancelHoverPrewarm();
             ++_prepareGeneration;
             if (!_playerOpen && _mpvHost != null) _mpvHost.CancelPreparation();
         }
 
-        private async void PrewarmStreamAsync(MediaItem item)
+        private DispatcherTimer _hoverPrewarmTimer;
+        private MediaItem _hoverPrewarmItem;
+        private string _hoverPrewarmFid;
+        private string _lastUrlPrewarmFid = "";
+        private long _lastUrlPrewarmAt;
+
+        internal void ScheduleHoverPrewarm(MediaItem item, string fid = null)
+        {
+            if (item == null || _playerOpen || _store.GetPrefDouble("fastStart", 1) == 0) return;
+            _hoverPrewarmItem = item;
+            _hoverPrewarmFid = fid;
+            if (_hoverPrewarmTimer == null)
+            {
+                _hoverPrewarmTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(340) };
+                _hoverPrewarmTimer.Tick += delegate
+                {
+                    _hoverPrewarmTimer.Stop();
+                    if (_hoverPrewarmItem != null && !_playerOpen)
+                        TriggerUrlPrewarmAsync(_hoverPrewarmItem, _hoverPrewarmFid);
+                };
+            }
+            _hoverPrewarmTimer.Stop();
+            _hoverPrewarmTimer.Start();
+        }
+
+        internal void CancelHoverPrewarm()
+        {
+            if (_hoverPrewarmTimer != null) _hoverPrewarmTimer.Stop();
+            _hoverPrewarmItem = null;
+            _hoverPrewarmFid = null;
+        }
+
+        internal async void TriggerUrlPrewarmAsync(MediaItem item, string fid = null)
+        {
+            if (item == null || _playerOpen || _store.GetPrefDouble("fastStart", 1) == 0) return;
+            try
+            {
+                MediaFile target = !string.IsNullOrEmpty(fid) ? item.Files.Find(f => f.Fid == fid) : null;
+                if (target == null)
+                {
+                    var resume = MainViews.PrimaryResume(item, _store);
+                    target = resume != null ? item.Files.Find(f => f.Fid == resume.Fid) : null;
+                }
+                if (target == null) target = SourceChoice.Primary(item, _store);
+                if (target == null || string.IsNullOrEmpty(target.Fid)) return;
+
+                long now = JsonHelper.NowMs();
+                if (target.Fid == _lastUrlPrewarmFid && now - _lastUrlPrewarmAt < 45000) return;
+                _lastUrlPrewarmFid = target.Fid;
+                _lastUrlPrewarmAt = now;
+
+                string pref = _store.GetPrefStr("quality", "auto");
+                if (string.Equals(target.Provider, "115", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (_net115 != null && _net115.HasCookie())
+                        await _net115.GetPlayStreamAsync(target.Fid, pref);
+                }
+                else if (_quark.HasCookie())
+                {
+                    await _quark.GetTranscodeStreamAsync(target.Fid, pref);
+                }
+            }
+            catch { /* lightweight URL prewarm is strictly best-effort */ }
+        }
+
+        private void PrewarmHomeTop()
+        {
+            if (!_authed || _playerOpen || _route != "home" || _store.GetPrefDouble("fastStart", 1) == 0) return;
+            var items = _store.GetLibrarySnapshot();
+            if (items == null || items.Count == 0) return;
+
+            MediaItem topItem = null;
+            long bestAt = long.MinValue;
+            foreach (var it in items)
+            {
+                if (_store.IsHidden(it.Id)) continue;
+                var r = MainViews.PrimaryResume(it, _store);
+                if (r != null && r.At > bestAt)
+                {
+                    bestAt = r.At;
+                    topItem = it;
+                }
+            }
+            if (topItem == null)
+            {
+                var slides = Panorama.SelectSlides(items, _store);
+                if (slides != null && slides.Count > 0) topItem = slides[0];
+            }
+            if (topItem != null) PrewarmStreamAsync(topItem, true);
+        }
+
+        private async void PrewarmStreamAsync(MediaItem item, bool fromHome = false)
         {
             if (item == null || _playerOpen || _store.GetPrefDouble("fastStart", 1) == 0) return;
             int gen = ++_prepareGeneration;
@@ -1221,16 +1328,19 @@ namespace Rialto
                 var target = resume != null ? item.Files.Find(f => f.Fid == resume.Fid) : null;
                 if (target == null) target = SourceChoice.Primary(item,_store);
                 if (target == null) return;
+                if (_mpvHost != null && _mpvHost.HasPreparedFile(target.Fid)) return;
                 bool is115 = string.Equals(target.Provider, "115", StringComparison.OrdinalIgnoreCase);
                 if (is115 ? !_net115.HasCookie() : !_quark.HasCookie()) return;
-                await Task.Delay(150);
-                if (gen != _prepareGeneration || _playerOpen || _route != "detail" || _detailItemId != item.Id) return;
+                await Task.Delay(fromHome ? 450 : 150);
+                bool stillOnRoute = fromHome ? (_route == "home") : (_route == "detail" && _detailItemId == item.Id);
+                if (gen != _prepareGeneration || _playerOpen || !stillOnRoute) return;
                 string pref = _store.GetPrefStr("quality", "auto");
                 EpisodeCatalog.DeferForWarmup();
                 PlayStreamInfo stream = is115
                     ? await _net115.GetPlayStreamAsync(target.Fid, pref)
                     : await _quark.GetTranscodeStreamAsync(target.Fid, pref);
-                if (gen != _prepareGeneration || _playerOpen || _route != "detail" || _detailItemId != item.Id
+                stillOnRoute = fromHome ? (_route == "home") : (_route == "detail" && _detailItemId == item.Id);
+                if (gen != _prepareGeneration || _playerOpen || !stillOnRoute
                     || stream == null || stream.Selected == null || stream.Selected.Resolution != "raw") return;
 
                 if (_mpvHost == null || !_mpvHost.IsReady)
@@ -1391,9 +1501,22 @@ namespace Rialto
             }
         }
 
-        private async void PrimeOnClickAsync(string fid)
+        private async void PrimeOnClickAsync(MediaFile file)
         {
-            try { await _quark.GetTranscodeStreamAsync(fid, _store.GetPrefStr("quality", "auto")); }
+            if (file == null || string.IsNullOrEmpty(file.Fid)) return;
+            try
+            {
+                string pref = _store.GetPrefStr("quality", "auto");
+                if (string.Equals(file.Provider, "115", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (_net115 != null && _net115.HasCookie())
+                        await _net115.GetPlayStreamAsync(file.Fid, pref);
+                }
+                else if (_quark.HasCookie())
+                {
+                    await _quark.GetTranscodeStreamAsync(file.Fid, pref);
+                }
+            }
             catch { /* ReloadCurrentAsync displays errors on the active player */ }
         }
 
@@ -1408,11 +1531,12 @@ namespace Rialto
 
             if(!_replaying)_future.Clear();
             long clickedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            CancelHoverPrewarm();
             ++_prepareGeneration;
             if (_mpvHost != null && !_mpvHost.HasPreparedFile(file.Fid)) _mpvHost.CancelPreparation();
             EpisodeCatalog.Pause(true);
             Wordmarks.Pause(true);
-            if (file.Provider == "quark" && _quark.HasCookie()) PrimeOnClickAsync(file.Fid);
+            PrimeOnClickAsync(file);
             EnsurePlayerInitialized();
             if (_playerOpen)
             {

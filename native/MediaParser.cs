@@ -95,22 +95,46 @@ namespace Rialto
         private static readonly HashSet<int> ResolutionNums = new HashSet<int> { 480, 720, 1020, 1080, 2160 };
 
         /// <summary>
-        /// Pure string extension extraction that never throws on cloud filenames containing NTFS-illegal characters (| " &lt; &gt;).
+        /// Strip ASCII control characters (0x00-0x1F) occasionally embedded in cloud filenames
+        /// (e.g. legacy Blu-ray packs) that break Path APIs or extension matching.
+        /// </summary>
+        public static string StripControlChars(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return "";
+            bool dirty = false;
+            for (int i = 0; i < name.Length; i++)
+            {
+                if (name[i] <= '\x1f') { dirty = true; break; }
+            }
+            if (!dirty) return name;
+            var sb = new System.Text.StringBuilder(name.Length);
+            for (int i = 0; i < name.Length; i++)
+            {
+                if (name[i] > '\x1f') sb.Append(name[i]);
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// Pure string extension extraction that never throws on cloud filenames containing NTFS-illegal
+        /// or ASCII control characters (0x00-0x1F, | " &lt; &gt;).
         /// </summary>
         public static string SafeGetExtension(string name)
         {
-            if (string.IsNullOrEmpty(name)) return "";
-            int slash = name.LastIndexOfAny(new[] { '/', '\\' });
-            int dot = name.LastIndexOf('.');
-            if (dot <= slash + 1 || dot == name.Length - 1) return "";
-            return name.Substring(dot);
+            string clean = StripControlChars(name).TrimEnd();
+            if (clean.Length == 0) return "";
+            int slash = clean.LastIndexOfAny(new[] { '/', '\\' });
+            int dot = clean.LastIndexOf('.');
+            if (dot <= slash + 1 || dot == clean.Length - 1) return "";
+            return clean.Substring(dot);
         }
 
         public static string SafeGetFileNameWithoutExtension(string name)
         {
-            if (string.IsNullOrEmpty(name)) return "";
-            int slash = name.LastIndexOfAny(new[] { '/', '\\' });
-            string leaf = slash >= 0 ? name.Substring(slash + 1) : name;
+            string clean = StripControlChars(name).TrimEnd();
+            if (clean.Length == 0) return "";
+            int slash = clean.LastIndexOfAny(new[] { '/', '\\' });
+            string leaf = slash >= 0 ? clean.Substring(slash + 1) : clean;
             int dot = leaf.LastIndexOf('.');
             return dot > 0 ? leaf.Substring(0, dot) : leaf;
         }

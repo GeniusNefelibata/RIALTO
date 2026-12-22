@@ -148,6 +148,9 @@ namespace Rialto
                     bool next=upcoming && f==last && played!=f;
                     var tile=cards?StillTile(item,f,p,current,onPlay,info,folder,next):EpisodeTile(item,f,p,current,onPlay,next);
                     tile.Uid=EpisodeKey(item,f);
+                    var hoveredFile = f;
+                    tile.MouseEnter += delegate { var mw = Window.GetWindow(tile) as MainWindow; if (mw != null) mw.ScheduleHoverPrewarm(item, hoveredFile.Fid); };
+                    tile.MouseLeave += delegate { var mw = Window.GetWindow(tile) as MainWindow; if (mw != null) mw.CancelHoverPrewarm(); };
                     AttachEpisodeMenu(tile,store,item,f);
                     tiles.Children.Add(tile);
                 }

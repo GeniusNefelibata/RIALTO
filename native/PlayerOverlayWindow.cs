@@ -1221,6 +1221,7 @@ namespace Rialto
             _cloudSubs = item.Subtitles != null ? new List<SubtitleTrack>(item.Subtitles) : new List<SubtitleTrack>();
             _activeExternalSubPath = "";
             _activeCloudSubFid = "";
+            _prewarmedNextFid = "";
             ReadTrackChoices();
             _subDelay = 0.0;
             _eofHandled = false;
@@ -1249,6 +1250,7 @@ namespace Rialto
             ClosePopups();
             WakeUi();
             UpdateFullscreenIcon();
+            _pollTimer.Interval = TimeSpan.FromMilliseconds(50);
             _pollTimer.Start();
 
             ReloadCurrentAsync(false);
@@ -1344,12 +1346,33 @@ namespace Rialto
         }
 
         private bool _steadyBufferSet;
+        private string _prewarmedNextFid = "";
+
+        private async void PrewarmNextEpisodeUrlAsync(MediaFile next)
+        {
+            if (next == null || string.IsNullOrEmpty(next.Fid)) return;
+            try
+            {
+                string pref = _store.GetPrefStr("quality", "auto");
+                if (string.Equals(next.Provider, "115", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (_net115 != null && _net115.HasCookie())
+                        await _net115.GetPlayStreamAsync(next.Fid, pref);
+                }
+                else if (_quark != null && _quark.HasCookie())
+                {
+                    await _quark.GetTranscodeStreamAsync(next.Fid, pref);
+                }
+            }
+            catch { }
+        }
 
         private async void ReloadCurrentAsync(bool forceRefresh)
         {
             CancelNext();
             int gen = ++_loadGeneration;
             _steadyBufferSet = false;
+            _pollTimer.Interval = TimeSpan.FromMilliseconds(50);
             _mpv.SetSteadyPauseWait(false);
             if(forceRefresh) _playStarted=System.Diagnostics.Stopwatch.GetTimestamp();
             ResetMetrics();
@@ -1509,12 +1532,33 @@ namespace Rialto
                 _activeExternalSubPath = localPath;
                 _activeExternalSubTitle = shortName;
                 _activeCloudSubFid = sub.Fid;
-                if (!silent) RememberChoice(false,TrackChoice.Remember(TrackChoice.Cloud(sub)));
+                var cloudTrackInfo = TrackChoice.Cloud(sub);
+                string extLow = (sub.Ext ?? "").Trim().ToLowerInvariant();
+                if (extLow != "sup" && extLow != "sub" && extLow != "idx")
+                {
+                    string metaLang = TrackChoice.MetadataLanguage(cloudTrackInfo);
+                    if (metaLang == "" || metaLang == "zh")
+                    {
+                        string det = SubtitleContentProbe.ClassifyTextFile(localPath);
+                        if (!string.IsNullOrEmpty(det))
+                        {
+                            cloudTrackInfo.DetectedLang = det;
+                            _cloudSubDetectedLang[sub.Fid] = det;
+                        }
+                    }
+                }
+                if (!silent) RememberChoice(false, TrackChoice.Remember(cloudTrackInfo));
                 _subEnabled = true;
                 _mpv.SetSubScale(_subScale);
                 _mpv.SetSubDelay(_subDelay);
                 UpdateSubBtnState();
-                if (!silent) ShowToast("已切换字幕：" + shortName);
+                if (!silent)
+                {
+                    string detLbl = !string.IsNullOrEmpty(cloudTrackInfo.DetectedLang)
+                        ? "（" + SubtitleContentProbe.FriendlyLabelForLang(cloudTrackInfo.DetectedLang, false) + "）"
+                        : "";
+                    ShowToast("已切换字幕：" + shortName + detLbl);
+                }
                 return true;
             }
             catch (Exception ex)
@@ -1651,6 +1695,28 @@ namespace Rialto
                 HideLoading();
                 _playStarted = 0;
                 CancelNext();
+                int upStatus = LocalStreamProxy.Instance.LastUpstreamStatus;
+                string upErr = LocalStreamProxy.Instance.LastUpstreamError ?? "";
+                _store.Log("PlaybackEndError: " + mpvErr + " | upStatus=" + upStatus + " | upErr=" + upErr + " | warm=" + _warmStart + " | res=" + (_currentVariant != null ? _currentVariant.Resolution : ""));
+                if (upStatus == 412)
+                {
+                    mpvErr = (Is115Current() ? "115 网盘" : "夸克网盘")
+                        + "当前触发临时风控拦截（HTTP 412），常见于多端同时使用或短时间高频请求。请暂停另一端并静置几分钟，或重新扫码登录后重试。";
+                }
+                else if (upStatus == 401 || upStatus == 403)
+                {
+                    mpvErr = (Is115Current() ? "115 网盘" : "夸克网盘")
+                        + "直链鉴权已失效（HTTP " + upStatus + "），请点击「重新加载」或在设置中重新登录。";
+                }
+                else if (upStatus == 429 || upStatus == 503)
+                {
+                    mpvErr = (Is115Current() ? "115 网盘" : "夸克网盘")
+                        + "当前并发限流（HTTP " + upStatus + "），请稍等几秒后点击「重新加载」。";
+                }
+                else if (!string.IsNullOrEmpty(upErr))
+                {
+                    mpvErr = mpvErr + "\n（上游异常：" + upErr + "）";
+                }
                 ShowError(mpvErr);
                 return;
             }
@@ -1659,11 +1725,17 @@ namespace Rialto
             double pos = _mpv.GetTimePos();
             double cache = _mpv.GetCacheEnd();
             if (dur > 1 && _file != null && _currentVariant != null && _currentVariant.Resolution == "raw")
-                _mpv.TuneBuffer(_file.Size / dur, Math.Max(0, cache - pos));
+                _mpv.TuneBuffer((_file.Size / dur) * Math.Max(1.0, _speed), Math.Max(0, cache - pos));
             bool paused = _mpv.GetPaused();
             bool buffering = _mpv.IsBuffering();
+            bool seeking = _mpv.GetFlag("seeking");
+            bool coreIdle = _mpv.GetFlag("core-idle");
+            long vw = _mpv.GetInt64("video-params/w", 0);
+            long vh = _mpv.GetInt64("video-params/h", 0);
+            bool frameDecoded = vw > 0 && (!string.IsNullOrEmpty(_mpv.GetString("video-params/pixelformat")) || _mpv.GetDouble("estimated-vf-fps", 0) > 0);
+            bool playbackReady = vw > 0 && dur > 0 && !seeking && (frameDecoded || !coreIdle);
 
-            if (_playStarted != 0 && !paused && !buffering && pos > 0 && _mpv.GetInt64("video-params/w", 0) > 0)
+            if (_playStarted != 0 && !paused && !buffering && pos > 0 && playbackReady)
             {
                 // Only a confirmed start counts. A pending autoplay or failed load keeps the prior episode.
                 if (_item != null && _file != null)
@@ -1677,7 +1749,7 @@ namespace Rialto
             if (dur > 0) _lastDuration = dur;
             if (pos > 0) _lastTimePos = pos;
 
-            UpdateBufferHint(buffering && !paused && _errorOverlay.Visibility != Visibility.Visible, dur > 0, NowMs());
+            UpdateBufferHint((buffering || seeking) && !paused && _errorOverlay.Visibility != Visibility.Visible, playbackReady, NowMs());
 
             // Update Play/Pause icon only when state actually changes
             if (!_lastPausedState.HasValue || _lastPausedState.Value != paused)
@@ -1688,8 +1760,6 @@ namespace Rialto
             }
 
             // Live resolution badge from mpv video-params
-            long vw = _mpv.GetInt64("video-params/w", 0);
-            long vh = _mpv.GetInt64("video-params/h", 0);
             if (vw > 0 && vh > 0)
             {
                 string tag = _currentVariant != null ? _currentVariant.ShortLabel : "";
@@ -1698,14 +1768,28 @@ namespace Rialto
 
             bool endOfStream=_mpv.IsEofReached();
             if (metrics.State==PlaybackMetrics.Phase.Switching && _loadingOverlay.Visibility!=Visibility.Visible &&
-                vw>0 && dur>0 && !buffering && !_isLoadingMedia && !switchPending)
+                playbackReady && !buffering && !_isLoadingMedia && !switchPending)
                 metrics.Interrupt(NowMs(),PlaybackMetrics.Phase.Loading);
-            metrics.Sample(NowMs(),pos,cache,dur,vw>0 && dur>0,paused,buffering,
-                _isDraggingSeek,endOfStream,metrics.WaitingForSeek && _mpv.GetFlag("seeking"));
+            metrics.Sample(NowMs(),pos,cache,dur,playbackReady,paused,buffering,
+                _isDraggingSeek,endOfStream,seeking);
             if (!_steadyBufferSet && metrics.PlayingMs >= 3000)
             {
                 _steadyBufferSet = true;
                 _mpv.SetSteadyPauseWait(true);
+            }
+            if (metrics.Startup >= 0 && !seeking && !buffering && _loadingOverlay.Visibility != Visibility.Visible
+                && _pollTimer.Interval.TotalMilliseconds < 200)
+            {
+                _pollTimer.Interval = TimeSpan.FromMilliseconds(220);
+            }
+            if (_item != null && _item.Kind == "tv" && dur > 60 && pos > 10 && dur - pos <= 35 && !paused && !endOfStream && !_eofHandled)
+            {
+                var upcomingNext = GetAdjacentEpisode(1);
+                if (upcomingNext != null && !string.IsNullOrEmpty(upcomingNext.Fid) && upcomingNext.Fid != _prewarmedNextFid)
+                {
+                    _prewarmedNextFid = upcomingNext.Fid;
+                    PrewarmNextEpisodeUrlAsync(upcomingNext);
+                }
             }
             if (_statsVisible)
             {
@@ -2155,17 +2239,27 @@ namespace Rialto
         {
             UpdateMetrics();
             if (!_mpv.IsReady || _isLoadingMedia) return;
-            if (!captureSummary && metrics.State==PlaybackMetrics.Phase.Loading && metrics.Startup<0)
-            {
-                _statsBodyText.Text="起播后显示视频与网络参数";
-                return;
-            }
             long vw = _mpv.GetInt64("video-params/w", 0);
             long vh = _mpv.GetInt64("video-params/h", 0);
+            double dur = _mpv.GetDuration();
+            if (dur <= 0) dur = _lastDuration;
+            bool isRaw = _currentVariant == null
+                || string.Equals(_currentVariant.Resolution, "raw", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(_currentVariant.Format, "direct", StringComparison.OrdinalIgnoreCase);
+            double cacheSpeed = _mpv.GetDouble("cache-speed", 0);
+            double proxySpeed = isRaw ? LocalStreamProxy.Instance.CurrentSpeedBytesPerSec : 0;
+            double effectiveSpeed = Math.Max(cacheSpeed, proxySpeed);
+            if (!captureSummary && metrics.State == PlaybackMetrics.Phase.Loading && metrics.Startup < 0 && vw <= 0 && dur <= 0 && effectiveSpeed <= 1024)
+            {
+                _statsBodyText.Text = "起播后显示视频与网络参数";
+                return;
+            }
             double fps = _mpv.GetDouble("container-fps", 0);
             double vfFps = _mpv.GetDouble("estimated-vf-fps", 0);
             string vCodec = FormatCleanVideoCodec(_mpv.GetString("video-codec"), _mpv.GetString("video-format"));
-            string pixTag = FormatBitDepthAndPixFmt(_mpv.GetString("video-params/pixelformat"), _mpv.GetString("video-params/hw-pixelformat"));
+            string pixFmtRaw = _mpv.GetString("video-params/pixelformat") ?? "";
+            string hwPixFmtRaw = _mpv.GetString("video-params/hw-pixelformat") ?? "";
+            string pixTag = FormatBitDepthAndPixFmt(pixFmtRaw, hwPixFmtRaw);
             string prim = _mpv.GetString("video-params/primaries") ?? "";
             string gamma = _mpv.GetString("video-params/gamma") ?? "";
             double vBps = _mpv.GetDouble("video-bitrate", 0);
@@ -2174,20 +2268,16 @@ namespace Rialto
             long mpvFileBytes = _mpv.GetInt64("file-size", 0);
             long origFileBytes = (_file != null && _file.Size > 0) ? _file.Size : 0;
             long varBytes = (_currentVariant != null && _currentVariant.Size > 0) ? _currentVariant.Size : 0;
-            bool isRaw = _currentVariant == null
-                || string.Equals(_currentVariant.Resolution, "raw", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(_currentVariant.Format, "direct", StringComparison.OrdinalIgnoreCase);
 
-            double dur = _mpv.GetDuration();
-            if (dur <= 0) dur = _lastDuration;
             string aCodec = _mpv.GetString("audio-codec-name") ?? "";
             string aCh = _mpv.GetString("audio-params/channels") ?? "";
             long aRate = _mpv.GetInt64("audio-params/samplerate", 0);
-            string hwdec = _mpv.GetString("hwdec-current") ?? "no";
+            string hwdecRaw = _mpv.GetString("hwdec-current") ?? "";
+            string hwdec = string.IsNullOrEmpty(hwdecRaw) ? "no" : hwdecRaw;
+            bool frameDecoded = !string.IsNullOrEmpty(pixFmtRaw) || vfFps > 0 || hwdec != "no";
             string curVo = _mpv.GetString("current-vo") ?? "";
             long displayDrops = _mpv.GetInt64("frame-drop-count", -1);
             long decoderDrops = _mpv.GetInt64("decoder-frame-drop-count", -1);
-            double cacheSpeed = _mpv.GetDouble("cache-speed", 0);
             double cacheDur = metrics.Current;
 
             string provLabel = Is115Current() ? "115网盘" : "夸克网盘";
@@ -2205,10 +2295,12 @@ namespace Rialto
                 if (origFileBytes > 0) sizeStr += " · 原片 " + FormatBytes(origFileBytes);
             }
 
-            string colorTag = "SDR";
+            string colorTag;
             if (gamma.Equals("pq", StringComparison.OrdinalIgnoreCase)) colorTag = "HDR10 / PQ";
             else if (gamma.Equals("hlg", StringComparison.OrdinalIgnoreCase)) colorTag = "HDR HLG";
             else if (gamma.IndexOf("dovi", StringComparison.OrdinalIgnoreCase) >= 0) colorTag = "Dolby Vision";
+            else if (!frameDecoded && string.IsNullOrEmpty(gamma) && string.IsNullOrEmpty(prim)) colorTag = "检测中…";
+            else colorTag = "SDR";
             if (!string.IsNullOrEmpty(prim)) colorTag += " · " + prim.ToUpperInvariant();
 
             double apiBps = _currentVariant != null ? NormalizeBitrateBps(_currentVariant.Bitrate) : 0;
@@ -2232,15 +2324,15 @@ namespace Rialto
                 ? (fps.ToString("0.##", CultureInfo.InvariantCulture) + " fps" + (vfFps > 0 ? "（实测 " + vfFps.ToString("0.#", CultureInfo.InvariantCulture) + "）" : ""))
                 : (vfFps > 0 ? vfFps.ToString("0.##", CultureInfo.InvariantCulture) + " fps" : "—");
             string audioLine = string.IsNullOrEmpty(aCodec)
-                ? "无音轨"
+                ? (frameDecoded ? "无音轨" : "检测中…")
                 : (aCodec.ToUpperInvariant()
                     + (string.IsNullOrEmpty(aCh) ? "" : " · " + aCh)
                     + (aRate > 0 ? " · " + (aRate / 1000.0).ToString("0.#", CultureInfo.InvariantCulture) + " kHz" : "")
                     + (aBps > 1000 ? " · " + FormatBitrate(aBps) : ""));
-            string hwLine = (string.IsNullOrEmpty(hwdec) || hwdec == "no") ? "软件解码" : ("硬解 " + hwdec.ToUpperInvariant());
+            string hwLine = hwdec != "no"
+                ? ("硬解 " + hwdec.ToUpperInvariant())
+                : (frameDecoded ? "软件解码" : "初始化中…");
             if (!string.IsNullOrEmpty(curVo)) hwLine += " · " + curVo;
-            double proxySpeed = isRaw ? LocalStreamProxy.Instance.CurrentSpeedBytesPerSec : 0;
-            double effectiveSpeed = Math.Max(cacheSpeed, proxySpeed);
             string speedStr = effectiveSpeed > 1024 ? FormatBytes((long)effectiveSpeed) + "/s" : "空闲";
 
             string body =
@@ -2257,7 +2349,8 @@ namespace Rialto
             if (!isRaw)
                 body += "\n提示：云端转码会压低码率并转为 SDR/立体声，切换「清晰度 → 原画直链」可享原片高码率";
             _statsBodyText.Text = body;
-            if (captureSummary) exportSnapshot=DiagnosticText(vw,vh,fps,hwdec!="" && hwdec!="no",displayDrops,decoderDrops,cacheDur,effectiveSpeed);
+            string decodeMode = hwdec != "no" ? "硬件解码" : (frameDecoded ? "软件解码" : "初始化中");
+            if (captureSummary) exportSnapshot=DiagnosticText(vw,vh,fps,decodeMode,displayDrops,decoderDrops,cacheDur,effectiveSpeed);
         }
 
         private static string FormatBitrate(double bps)
@@ -2443,6 +2536,11 @@ namespace Rialto
             AddPopupHeader("字幕轨道");
 
             var mpvSubs = _mpv.GetTracks().FindAll(delegate(MpvTrackInfo t) { return t.Type == "sub"; });
+            EnrichTracksWithDetected(mpvSubs);
+            if (HasAmbiguousEmbeddedSubs(mpvSubs) && !_subProbeDone && !_subProbeRunning)
+            {
+                var _ = RunEmbeddedSubProbeAsync(_loadGeneration, false);
+            }
             bool anyActive = _subEnabled && mpvSubs.Any(delegate(MpvTrackInfo t) { return t.Selected; });
 
             // If playing cloud transcode stream with 0 embedded subtitles, offer 1-click switch to Original direct link!
@@ -2490,6 +2588,13 @@ namespace Rialto
                 var lcs = cs;
                 bool active = _subEnabled && _activeCloudSubFid == lcs.Fid && anyActive;
                 string shortName = SafeFileNameWithoutExtension(lcs.Name);
+                string detCloudLang;
+                if (_cloudSubDetectedLang.TryGetValue(lcs.Fid, out detCloudLang) && !string.IsNullOrEmpty(detCloudLang))
+                {
+                    string lbl = SubtitleContentProbe.FriendlyLabelForLang(detCloudLang, false);
+                    if (!string.IsNullOrEmpty(lbl) && shortName.IndexOf(lbl, StringComparison.OrdinalIgnoreCase) < 0)
+                        shortName = shortName + "（" + lbl + "）";
+                }
                 AddPopupItem(shortName, "网盘 · " + lcs.Ext.ToUpperInvariant(), active, async delegate
                 {
                     ClosePopups();
@@ -2499,24 +2604,53 @@ namespace Rialto
             }
 
             // 2. Embedded / locally added mpv tracks (avoid duplicate listing of the currently loaded cloud sub)
+            var dupCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var ms in mpvSubs)
+            {
+                if (ms.External) continue;
+                string dn = ms.DisplayName;
+                int c;
+                dupCounts[dn] = dupCounts.TryGetValue(dn, out c) ? c + 1 : 1;
+            }
+            var dupSeen = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
             foreach (var ms in mpvSubs)
             {
                 if (ms.External && !string.IsNullOrEmpty(_activeCloudSubFid) && !string.IsNullOrEmpty(_activeExternalSubPath) &&
                     string.Equals(ms.ExternalFilename, _activeExternalSubPath, StringComparison.OrdinalIgnoreCase))
                     continue;
                 var lms = ms;
-                AddPopupItem(lms.DisplayName, lms.External ? "本地" : "内挂", _subEnabled && lms.Selected, delegate
+                string title = lms.DisplayName;
+                if (!lms.External)
+                {
+                    int totalDup;
+                    if (dupCounts.TryGetValue(title, out totalDup) && totalDup > 1)
+                    {
+                        int seq;
+                        dupSeen[title] = dupSeen.TryGetValue(title, out seq) ? seq + 1 : 1;
+                        title = title + " · 轨道 " + dupSeen[title];
+                    }
+                    if (!string.IsNullOrEmpty(lms.DetectedLabel) &&
+                        title.IndexOf(lms.DetectedLabel, StringComparison.OrdinalIgnoreCase) < 0)
+                    {
+                        title = title + "（" + lms.DetectedLabel + "）";
+                    }
+                }
+                string codecBadge = lms.CodecBadge;
+                string subTag = (lms.External ? "本地" : "内挂") + (codecBadge.Length > 0 ? " · " + codecBadge : "");
+                string toastTitle = title;
+                AddPopupItem(title, subTag, _subEnabled && lms.Selected, delegate
                 {
                     _subGeneration++;
                     _subEnabled = true;
                     _activeCloudSubFid = "";
                     _activeExternalSubPath = lms.External ? (lms.ExternalFilename ?? "") : "";
                     chooseSub=false;
-                    if (!lms.External) RememberChoice(false,TrackChoice.Remember(lms));
+                    if (!lms.External) RememberChoice(false, TrackChoice.Remember(lms, mpvSubs));
                     _mpv.SetSubTrack(lms.Id);
                     _mpv.SetSubVisible(true);
                     UpdateSubBtnState();
-                    ShowToast("已切换字幕：" + lms.DisplayName);
+                    ShowToast("已切换字幕：" + toastTitle);
                     ClosePopups();
                 });
             }
@@ -2995,8 +3129,13 @@ namespace Rialto
                 return;
             }
             if (_bufferSince < 0) _bufferSince = now;
-            if (now - _bufferSince >= 300 && _loadingOverlay.Visibility != Visibility.Visible)
-                ShowLoading("正在缓冲…");
+            if (now - _bufferSince >= 300)
+            {
+                if (_loadingOverlay.Visibility != Visibility.Visible)
+                    ShowLoading("正在缓冲…");
+                else if (_loadingText.Text != "正在缓冲…")
+                    _loadingText.Text = "正在缓冲…";
+            }
         }
 
         private void ShowLoading(string text)

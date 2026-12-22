@@ -370,6 +370,8 @@ namespace Rialto
             cHost.MouseEnter += delegate
             {
                 Wordmarks.WarmPeople(store,item,cHost);
+                var mw = Window.GetWindow(cHost) as MainWindow;
+                if (mw != null) mw.ScheduleHoverPrewarm(item, resume.Fid);
                 card.BorderBrush = new SolidColorBrush(Color.FromArgb(145, 255, 255, 255));
                 playCircle.Background = Liquid.Light;
                 playCircle.BorderBrush = CinemaTheme.AccentBrush;
@@ -383,6 +385,8 @@ namespace Rialto
             };
             cHost.MouseLeave += delegate
             {
+                var mw = Window.GetWindow(cHost) as MainWindow;
+                if (mw != null) mw.CancelHoverPrewarm();
                 card.BorderBrush = new SolidColorBrush(Color.FromArgb(28, 255, 255, 255));
                 playCircle.Background = new SolidColorBrush(Color.FromArgb(165, 16, 16, 16));
                 playCircle.BorderBrush = new SolidColorBrush(Color.FromArgb(225, 255, 255, 255));

@@ -96,10 +96,10 @@ namespace Rialto
         private static string DropLabel(long count) { return count<0?"—":count.ToString(); }
 
         // Allow-list numerical values only. Do not reuse the display text, raw logs or source metadata.
-        private string DiagnosticText(long w,long h,double fps,bool hardware,long display,long decode,double cache,double bytes)
+        private string DiagnosticText(long w,long h,double fps,string decodeMode,long display,long decode,double cache,double bytes)
         {
             return "RIALTO    播放诊断\r\n"+metrics.Summary()+
-                "\r\n当前画面  "+w+"×"+h+"    "+fps.ToString("0.##")+" fps    "+(hardware?"硬件解码":"软件解码")+
+                "\r\n当前画面  "+w+"×"+h+"    "+fps.ToString("0.##")+" fps    "+decodeMode+
                 "\r\n当前流丢帧  显示 "+DropLabel(display)+"    解码 "+DropLabel(decode)+
                 "\r\n当前缓存  "+(cache<0?"—":cache.ToString("0.0")+" 秒")+"    读取速度  "+FormatBytes((long)Math.Max(0,bytes))+"/s"+
                 "\r\n\r\n约 220 毫秒采样一次。起播从点击至首次检测到播放推进。顺播缓冲仅统计播放器报告的缓冲。"+

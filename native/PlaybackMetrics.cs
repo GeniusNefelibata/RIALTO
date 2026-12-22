@@ -80,7 +80,7 @@ namespace Rialto
             }
             if (Startup<0)
             {
-                if (!ready || pos<=0 || buffering) { State=Phase.Loading; return; }
+                if (!ready || pos<=0 || buffering || seeking) { State=Phase.Loading; return; }
                 Startup=Math.Max(0,now-started);
             }
             // No tail samples: the remaining duration itself caps available read-ahead.
@@ -96,11 +96,11 @@ namespace Rialto
                 return;
             }
             // Only infer a stall from repeated timely samples. A delayed UI tick is not evidence.
-            if (!tracking || gap>1500 || Math.Abs(pos-position)>.001 || !ready)
+            if (!tracking || gap>1500 || Math.Abs(pos-position)>.001 || !ready || seeking)
             {
                 stationary=now;
                 position=pos;
-                tracking=ready;
+                tracking=ready && !seeking;
                 State=Phase.Playing;
                 return;
             }

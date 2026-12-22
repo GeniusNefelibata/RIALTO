@@ -382,6 +382,7 @@ namespace Rialto
     public class MpvTrackInfo
     {
         public int Id;
+        public int DemuxId;
         public string Type = ""; // sub | audio | video
         public string Title = "";
         public string Lang = "";
@@ -390,6 +391,14 @@ namespace Rialto
         public bool Original, Forced, Commentary, Descriptive, IsDefault;
         public bool External;
         public string ExternalFilename = "";
+        public string DetectedLang = "";
+        public string DetectedLabel = "";
+        public bool DetectedBitmap;
+
+        public string CodecBadge
+        {
+            get { return SubtitleContentProbe.FormatCodecBadge(Codec); }
+        }
 
         public string DisplayName
         {

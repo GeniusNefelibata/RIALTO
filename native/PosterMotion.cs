@@ -49,6 +49,8 @@ namespace Rialto {
         Action reveal=delegate{
             delay.Stop();
             if(!active||!root.IsLoaded)return;
+            var mw=Window.GetWindow(root) as MainWindow;
+            if(mw!=null)mw.TriggerUrlPrewarmAsync(item,resume==null?null:resume.Fid);
             if(tools==null){
                 tools=PosterTools(item,db,resume,play,root.Width);
                 art.Children.Add(tools);

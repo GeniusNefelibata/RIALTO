@@ -300,6 +300,12 @@ namespace Rialto
             MpvApi.mpv_set_option(_mpv, MpvApi.Utf8Z("wid"), MpvApi.MPV_FORMAT_INT64, ref wid);
             SetOpt("vo", tryGpuNext ? "gpu-next" : "gpu");
             SetOpt("hwdec", "auto-safe");
+            SetOpt("gpu-shader-cache", "yes");
+            if (_store != null && !string.IsNullOrEmpty(_store.DataDir))
+            {
+                string shaderDir = Path.Combine(_store.DataDir, "shaders");
+                try { Directory.CreateDirectory(shaderDir); SetOpt("gpu-shader-cache-dir", shaderDir); } catch { }
+            }
             SetOpt("tone-mapping", "auto");
             SetOpt("hdr-compute-peak", "yes");
             if (tryGpuNext) SetOpt("target-colorspace-hint", "yes");
@@ -318,12 +324,13 @@ namespace Rialto
             SetOpt("cache", "yes");
             SetOpt("cache-pause-initial", "no");
             SetOpt("cache-pause-wait", "1.5");
-            SetOpt("demuxer-readahead-secs", "50");
-            SetOpt("demuxer-max-bytes", "128MiB");
+            SetOpt("demuxer-readahead-secs", "240");
+            SetOpt("demuxer-max-bytes", "256MiB");
             SetOpt("demuxer-max-back-bytes", "32MiB");
             SetOpt("stream-buffer-size", "64KiB");
             SetOpt("demuxer-mkv-probe-start-time", "no");
             SetOpt("network-timeout", "20");
+            SetOpt("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
             SetOpt("tls-verify", "no");
 
             // Native libass + PGS embedded & external Chinese subtitle rendering
@@ -400,13 +407,14 @@ namespace Rialto
             SetReadAhead(false);
         }
 
-        private int _readBudget = 128;
+        private int _readBudget = 256;
         public void TuneBuffer(double rate, double ahead)
         {
             if (!IsReady || rate <= 0) return;
             LocalStreamProxy.Instance.AdjustWindow(rate, ahead);
-            int budget = Math.Max(128, (int)Math.Min(512, Math.Ceiling(rate * 45 * 1.35 / 1048576)));
-            if (Math.Abs(budget - _readBudget) < 12) return;
+            // Target up to 4 minutes (240s) of readahead cushion, bounded safely at 768 MiB for giant 4K Remuxes.
+            int budget = Math.Max(256, (int)Math.Min(768, Math.Ceiling(rate * 240 * 1.15 / 1048576)));
+            if (Math.Abs(budget - _readBudget) < 16) return;
             _readBudget = budget;
             MpvApi.mpv_set_property_string(_mpv, MpvApi.Utf8Z("demuxer-max-bytes"), MpvApi.Utf8Z(budget + "MiB"));
         }
@@ -414,15 +422,15 @@ namespace Rialto
         public void SetSteadyPauseWait(bool steady)
         {
             if (!IsReady) return;
-            MpvApi.mpv_set_property_string(_mpv, MpvApi.Utf8Z("cache-pause-wait"), MpvApi.Utf8Z(steady ? "4.5" : "1.5"));
+            MpvApi.mpv_set_property_string(_mpv, MpvApi.Utf8Z("cache-pause-wait"), MpvApi.Utf8Z(steady ? "6.0" : "1.5"));
         }
 
         private void SetReadAhead(bool preparing)
         {
             if (!IsReady) return;
-            _readBudget = 128;
-            MpvApi.mpv_set_property_string(_mpv, MpvApi.Utf8Z("demuxer-max-bytes"), MpvApi.Utf8Z(preparing ? "10MiB" : "128MiB"));
-            MpvApi.mpv_set_property_string(_mpv, MpvApi.Utf8Z("demuxer-readahead-secs"), MpvApi.Utf8Z(preparing ? "2" : "50"));
+            _readBudget = 256;
+            MpvApi.mpv_set_property_string(_mpv, MpvApi.Utf8Z("demuxer-max-bytes"), MpvApi.Utf8Z(preparing ? "10MiB" : "256MiB"));
+            MpvApi.mpv_set_property_string(_mpv, MpvApi.Utf8Z("demuxer-readahead-secs"), MpvApi.Utf8Z(preparing ? "2" : "240"));
             MpvApi.mpv_set_property_string(_mpv, MpvApi.Utf8Z("cache-pause-wait"), MpvApi.Utf8Z("1.5"));
         }
 
@@ -744,6 +752,7 @@ namespace Rialto
                     result.Add(new MpvTrackInfo
                     {
                         Id = JsonHelper.Int(d, "id"),
+                        DemuxId = JsonHelper.Int(d, "demux-id"),
                         Type = JsonHelper.Str(d, "type"),
                         Title = JsonHelper.Str(d, "title"),
                         Lang = JsonHelper.Str(d, "lang"),
