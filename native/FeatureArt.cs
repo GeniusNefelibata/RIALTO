@@ -22,11 +22,11 @@ namespace Rialto
             Frost=Liquid.Frost(src);
             ClipToBounds=true; IsHitTestVisible=false;
             Background=Liquid.Base;
-            if(Frost!=null)Children.Add(new Border{Background=new ImageBrush(Frost){Stretch=Stretch.UniformToFill},Opacity=.44});
+            if(Frost!=null)Children.Add(new Border{Background=new ImageBrush(Frost){Stretch=Stretch.UniformToFill},Opacity=.16});
             RenderOptions.SetBitmapScalingMode(picture,BitmapScalingMode.HighQuality);
             Children.Add(picture);
             Children.Add(new Border{Background=new LinearGradientBrush(new GradientStopCollection{
-                Stop(193,0),Stop(157,.21),Stop(78,.37),Stop(0,.57),Stop(0,.88),Stop(27,1)},0)});
+                Stop(224,0),Stop(198,.16),Stop(142,.29),Stop(76,.42),Stop(24,.55),Stop(0,.68),Stop(0,.88),Stop(24,1)},0)});
             Children.Add(new Border{Background=new LinearGradientBrush(new GradientStopCollection{
                 Stop(163,0),Stop(40,.16),Stop(0,.29),Stop(0,.53),Stop(71,.72),Stop(183,.87),Stop(242,.96),Stop(255,1)},90)});
             Children.Add(new Border{Background=Ambience.Wash(Frost)});
@@ -40,13 +40,13 @@ namespace Rialto
             // this viewport, even when the window is ultrawide.
             const double aspect=16.0/9;
             double width=h*aspect;
-            double left=Math.Min(w-width,Math.Max(.20*w,.689*w-width/2));
+            double left=Math.Min(w-width,Math.Max(.14*w,.635*w-width/2));
             bool fadeRight=left+width<w-1;
             picture.HorizontalAlignment=HorizontalAlignment.Left;
             picture.Margin=new Thickness(Math.Max(0,left),0,0,0);
             picture.OpacityMask=new LinearGradientBrush(new GradientStopCollection{
-                Stop(0,0),Stop(12,.06),Stop(120,.18),Stop(220,.29),Stop(255,.405),
-                Stop(255,.80),Stop(fadeRight?(byte)0:(byte)255,1)},0);
+                Stop(0,0),Stop(14,.10),Stop(64,.22),Stop(148,.35),Stop(222,.48),Stop(255,.60),
+                Stop(255,.84),Stop(fadeRight?(byte)0:(byte)255,1)},0);
             picture.Width=width;
             picture.Background=StudioArt.Crop(source,aspect,focal);
         }

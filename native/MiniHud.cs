@@ -425,6 +425,9 @@ namespace Rialto
             _miniDraggingSeek = false;
             _miniAspectApplied = false;
             _miniLeaveTimer.Stop();
+            if (_fullLeaveTimer != null) _fullLeaveTimer.Stop();
+            _wasOverBottomBar = false;
+            _leftBottomBarAtMs = 0;
             UpdateSideSeekHudLayout(enabled);
 
             if (enabled)
@@ -481,7 +484,7 @@ namespace Rialto
                 _errorOverlay.Padding = new Thickness(28, 24, 28, 24);
                 Cursor = Cursors.Arrow;
 
-                _hideTimer.Interval = TimeSpan.FromSeconds(3.5);
+                _hideTimer.Interval = TimeSpan.FromSeconds(2.0);
                 _uiVisible = false;
                 SetUiVisible(true);
                 _hideTimer.Stop();

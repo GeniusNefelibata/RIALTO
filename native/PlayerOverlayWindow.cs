@@ -139,7 +139,10 @@ namespace Rialto
 
         private readonly DispatcherTimer _pollTimer;
         private readonly DispatcherTimer _hideTimer;
+        private readonly DispatcherTimer _fullLeaveTimer;
         private readonly DispatcherTimer _toastTimer;
+        private bool _wasOverBottomBar;
+        private long _leftBottomBarAtMs;
 
         private bool _isDraggingSeek;
         private double _dragSeekTime;
@@ -386,9 +389,9 @@ namespace Rialto
             statsSurface.BorderBrush=Liquid.Rim;
             BuildDiagnostics(statsSurface,statsStack);
             _statsCard = WrapCrispShadowCard(statsSurface, 22, 6, 0.62);
-            _statsCard.HorizontalAlignment = HorizontalAlignment.Left;
+            _statsCard.HorizontalAlignment = HorizontalAlignment.Right;
             _statsCard.VerticalAlignment = VerticalAlignment.Top;
-            _statsCard.Margin = new Thickness(26, 78, 10, 151);
+            _statsCard.Margin = new Thickness(10, 78, 26, 151);
             _statsCard.Width = 407;
             _statsCard.Visibility = Visibility.Collapsed;
             _root.Children.Add(_statsCard);
@@ -936,14 +939,32 @@ namespace Rialto
             _root.MouseMove += delegate(object s, MouseEventArgs e)
             {
                 if (_isMiniMode) OnMiniRootMouseMove(e);
-                else WakeUi();
+                else
+                {
+                    bool overBottom = _bottomBar.IsMouseOver || volumePanel.IsMouseOver || _volSlider.IsMouseCaptureWithin;
+                    bool overTop = _topBar.IsMouseOver;
+                    long now = NowMs();
+                    if (_wasOverBottomBar && !overBottom && !overTop) _leftBottomBarAtMs = now;
+                    _wasOverBottomBar = overBottom;
+                    int hideMs = (!overBottom && !overTop && _leftBottomBarAtMs > 0 && now - _leftBottomBarAtMs <= 450) ? 1000 : 2000;
+                    WakeUi(hideMs);
+                }
             };
             _root.MouseLeftButtonDown += OnRootMouseDown;
             _root.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
             {
                 if (_isMiniMode) OnMiniRootMouseUp(e);
             };
-            _root.MouseLeave += delegate { if (_isMiniMode) OnMiniRootMouseLeave(); };
+            _root.MouseLeave += delegate
+            {
+                if (_isMiniMode) OnMiniRootMouseLeave();
+                else
+                {
+                    _wasOverBottomBar = false;
+                    _fullLeaveTimer.Stop();
+                    _fullLeaveTimer.Start();
+                }
+            };
             _root.MouseWheel += OnRootMouseWheel;
             PreviewKeyDown += OnOverlayKeyDown;
             PreviewMouseDown+=delegate(object sender,MouseButtonEventArgs e){
@@ -957,7 +978,7 @@ namespace Rialto
             _pollTimer.Tick += OnPollTick;
             ConfigureNext();
 
-            _hideTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3.5) };
+            _hideTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.0) };
             _hideTimer.Tick += delegate
             {
                 _hideTimer.Stop();
@@ -969,7 +990,22 @@ namespace Rialto
                     return;
                 }
                 if (!string.IsNullOrEmpty(_openPopup) || _episodeDrawerOpen || _isDraggingSeek || pendingEpisode != null) return;
-                if ((_bottomBar.IsMouseOver && _lastPausedState!=true) || volumePanel.IsMouseOver || _volSlider.IsMouseCaptureWithin) { _hideTimer.Start(); return; }
+                if (((_bottomBar.IsMouseOver || _topBar.IsMouseOver) && _lastPausedState != true) || volumePanel.IsMouseOver || _volSlider.IsMouseCaptureWithin)
+                {
+                    _hideTimer.Interval = TimeSpan.FromSeconds(2.0);
+                    _hideTimer.Start();
+                    return;
+                }
+                if (_mpv.IsReady) SetUiVisible(false);
+            };
+
+            _fullLeaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+            _fullLeaveTimer.Tick += delegate
+            {
+                _fullLeaveTimer.Stop();
+                if (_isMiniMode || _root.IsMouseOver) return;
+                if (!string.IsNullOrEmpty(_openPopup) || _episodeDrawerOpen || _isDraggingSeek || pendingEpisode != null) return;
+                if (volumePanel.IsMouseOver || _volSlider.IsMouseCaptureWithin) return;
                 if (_mpv.IsReady) SetUiVisible(false);
             };
 
@@ -2330,6 +2366,7 @@ namespace Rialto
             _infoToggleBtn.BorderBrush = visible ? CinemaTheme.AccentBorderBrush : CinemaTheme.LineStrongBrush;
             if (visible)
             {
+                if (_episodeDrawerOpen) ClosePopups();
                 _statsPollCounter = 0;
                 diagScroll.ScrollToTop();
                 RefreshStatsCard();
@@ -3233,6 +3270,7 @@ namespace Rialto
             _streamInfo = null;
             _pollTimer.Stop();
             _hideTimer.Stop();
+            _fullLeaveTimer.Stop();
             _toastTimer.Stop();
             _volHudTimer.Stop();
             HideVolumePanel(); SetPausePanel(false);
@@ -3244,10 +3282,12 @@ namespace Rialto
             if (_onCloseRequested != null) _onCloseRequested();
         }
 
-        private void WakeUi()
+        private void WakeUi(int delayMs = 2000)
         {
+            _fullLeaveTimer.Stop();
             SetUiVisible(true);
             _hideTimer.Stop();
+            _hideTimer.Interval = TimeSpan.FromMilliseconds(_isMiniMode ? 2200 : delayMs);
             _hideTimer.Start();
         }
 

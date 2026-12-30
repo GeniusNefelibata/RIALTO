@@ -44,8 +44,8 @@ namespace Rialto {
         if(!Liquid.Effects||source==null)return Brushes.Transparent;
         var c=Tone(source);
         var glow=new RadialGradientBrush{Center=new Point(.14,.52),GradientOrigin=new Point(.14,.52),RadiusX=.46,RadiusY=.49};
-        glow.GradientStops.Add(new GradientStop(Liquid.Tint(60,c),0));
-        glow.GradientStops.Add(new GradientStop(Liquid.Tint(30,c),.54));
+        glow.GradientStops.Add(new GradientStop(Liquid.Tint(34,c),0));
+        glow.GradientStops.Add(new GradientStop(Liquid.Tint(14,c),.56));
         glow.GradientStops.Add(new GradientStop(Liquid.Tint(0,c),1));
         glow.Freeze();return glow;
     }

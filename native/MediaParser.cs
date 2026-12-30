@@ -1203,28 +1203,180 @@ namespace Rialto
             return Regex.IsMatch(s, @"(?:第\s*(?:\d{1,2}|[一二两三四五六七八九十]+)\s*季|[Ss]eason\s*0?\d{1,2}|(?:^|[\s._\-\[])[Ss]0?\d{1,2}(?:$|[\s._\-\]]))");
         }
 
-        private static List<string> Tokens(string name)
+        private static readonly HashSet<string> SubNoiseTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            string clean = SafeGetFileNameWithoutExtension(name).ToLowerInvariant();
-            var list = new List<string>();
-            foreach (var part in Regex.Split(clean, @"[^a-z0-9\u4e00-\u9fa5]+"))
+            // Resolutions, HDR, codecs, sources
+            "4k", "2k", "8k", "2160p", "1080p", "1080i", "720p", "576p", "480p",
+            "uhd", "fhd", "hd", "sd", "hdr", "hdr10", "hdr10plus", "dv", "dovi", "dolby", "vision", "hlg", "sdr",
+            "10bit", "8bit", "12bit", "hevc", "avc", "x265", "x264", "h265", "h264", "av1", "vp9", "xvid", "divx",
+            "remux", "bluray", "blu", "ray", "bdrip", "bdremux", "brrip", "web", "webdl", "webrip", "hdtv", "dvdrip", "dvd", "bdmv", "iso",
+            "60fps", "24fps", "30fps", "25fps", "hq", "hqhdr",
+            // Audio & containers
+            "aac", "ac3", "eac3", "ddp", "dd", "dd5", "ddp5", "dts", "dtshd", "dtsma", "ma", "truehd", "atmos", "flac", "lpcm", "pcm", "mp3", "opus",
+            "mkv", "mp4", "avi", "mov", "wmv", "ts", "m2ts", "m4v", "webm", "ch", "channels",
+            // Subtitle & language tags
+            "chs", "cht", "chi", "zho", "zh", "cn", "sc", "tc", "gb", "big5", "hans", "hant",
+            "eng", "en", "jpn", "ja", "jp", "kor", "ko", "kr", "fre", "fra", "fr", "ger", "deu", "de", "spa", "es", "rus", "ru", "ita", "it", "por", "pt", "ara", "ar", "vie", "vi", "tha", "th", "ind", "id", "msa", "ms",
+            "dual", "bilingual", "sdh", "forced", "cc", "hi", "sub", "subs", "subtitle", "subtitles", "srt", "ass", "ssa", "sup", "vtt", "idx", "vobsub", "pgs",
+            // Release / edition noise
+            "proper", "repack", "internal", "extended", "unrated", "uncut", "directors", "director", "cut", "theatrical", "final", "edition", "special",
+            "imax", "open", "matte", "criterion", "remastered", "restored", "nf", "netflix", "amzn", "amazon", "dsnp", "hmax", "max", "atvp", "hulu",
+            "bili", "bilibili", "iqiyi", "youku", "tencent", "wetv", "v2", "v3", "fix", "fixed", "sync", "synced", "official", "orig", "original",
+            // Chinese technical & subtitle words
+            "中文", "简中", "繁中", "简体", "繁体", "双语", "雙語", "中英", "英中", "简英", "繁英", "中字", "双字", "雙字", "字幕", "特效",
+            "外挂", "外掛", "内嵌", "內嵌", "内封", "內封", "原盘", "原盤", "蓝光", "藍光", "高清", "超清",
+            "国语", "國語", "粤语", "粵語", "英语", "英語", "日语", "日語", "韩语", "韓語", "官方", "修正", "校对", "精校",
+            "完整版", "加长版", "导演剪辑版", "未删减版", "修复版", "重制版", "电影", "影片", "剧集", "全集", "合集",
+            // English stopwords (never create cross-movie matches by themselves)
+            "the", "of", "and", "in", "on", "at", "to", "for", "by", "from", "with", "an", "is", "it", "as", "or", "la", "le", "el"
+        };
+
+        private static readonly Regex CjkSubSuffixRe = new Regex(
+            @"(?:简英双语|繁英双语|中英双语|英中双语|简体中文|繁体中文|簡體中文|繁體中文|简中|繁中|简体|繁体|簡體|繁體|双语|雙語|中英|英中|简英|繁英|中字|双字|雙字|字幕|特效|中文|英文|日文|韩文|国语|粤语|高清|蓝光|原盘)+$",
+            RegexOptions.IgnoreCase);
+
+        private static readonly Regex AudioChannelNoiseRe = new Regex(@"(?:^|[^0-9])(?:[257]\.[01]|1\.0)(?=$|[^0-9])");
+
+        private static bool IsPrefixSep(char ch)
+        {
+            return ch == '.' || ch == '_' || ch == '-' || ch == ' ' || ch == '[' || ch == '('
+                || ch == '【' || ch == '（' || ch == '+' || ch == '&' || ch == '·' || ch == '~' || ch == ',';
+        }
+
+        private static int ExactStemPrefixScore(string videoName, string subName)
+        {
+            string vs = SafeGetFileNameWithoutExtension(videoName ?? "").Trim();
+            string ss = SafeGetFileNameWithoutExtension(subName ?? "").Trim();
+            if (vs.Length < 2 || ss.Length < 2) return 0;
+
+            if (string.Equals(ss, vs, StringComparison.OrdinalIgnoreCase)) return 1200;
+            if (ss.StartsWith(vs, StringComparison.OrdinalIgnoreCase) && ss.Length > vs.Length)
             {
-                if (part.Length >= 2) list.Add(part);
+                char next = ss[vs.Length];
+                if (IsPrefixSep(next)) return 1100;
+                string tail = ss.Substring(vs.Length).Trim();
+                if (tail.Length > 0 && CjkSubSuffixRe.Replace(tail, "").Length == 0) return 1080;
+            }
+
+            string nvs = Regex.Replace(vs.ToLowerInvariant(), @"[\s._\-]+", " ").Trim();
+            string nss = Regex.Replace(ss.ToLowerInvariant(), @"[\s._\-]+", " ").Trim();
+            if (nvs.Length >= 2)
+            {
+                if (string.Equals(nss, nvs, StringComparison.Ordinal)) return 1050;
+                if (nss.StartsWith(nvs + " ", StringComparison.Ordinal)) return 1000;
+            }
+            return 0;
+        }
+
+        private static List<string> CoreTitleTokens(string name, out int year)
+        {
+            year = 0;
+            string stem = SafeGetFileNameWithoutExtension(name ?? "");
+            if (string.IsNullOrWhiteSpace(stem)) return new List<string>();
+            stem = AudioChannelNoiseRe.Replace(stem, " ");
+            // Separate CJK runs from ASCII/digit runs so `大雄兔2008` -> `大雄兔 2008` and `死神来了1` -> `死神来了 1`
+            stem = Regex.Replace(stem, @"([\u4e00-\u9fa5])([A-Za-z0-9])", "$1 $2");
+            stem = Regex.Replace(stem, @"([A-Za-z0-9])([\u4e00-\u9fa5])", "$1 $2");
+
+            var list = new List<string>();
+            foreach (var raw in Regex.Split(stem.ToLowerInvariant(), @"[^a-z0-9\u4e00-\u9fa5]+"))
+            {
+                if (string.IsNullOrEmpty(raw)) continue;
+                int y;
+                if (raw.Length == 4 && int.TryParse(raw, out y) && y >= 1900 && y <= 2099)
+                {
+                    if (year == 0) year = y;
+                    continue;
+                }
+                string tok = raw;
+                if (HasCjk(tok))
+                {
+                    if (SubNoiseTokens.Contains(tok)) continue;
+                    string stripped = CjkSubSuffixRe.Replace(tok, "");
+                    if (stripped.Length > 0 && stripped.Length < tok.Length) tok = stripped;
+                    if (tok.Length == 0 || SubNoiseTokens.Contains(tok)) continue;
+                    list.Add(tok);
+                    continue;
+                }
+                if (SubNoiseTokens.Contains(tok)) continue;
+                // Keep standalone sequel/part digits (1..99), drop single stray Latin letters
+                bool allDigits = true;
+                for (int i = 0; i < tok.Length; i++) { if (tok[i] < '0' || tok[i] > '9') { allDigits = false; break; } }
+                if (allDigits)
+                {
+                    int num;
+                    if (int.TryParse(tok, out num) && num >= 1 && num <= 99) list.Add(num.ToString());
+                    continue;
+                }
+                if (tok.Length >= 2) list.Add(tok);
             }
             return list;
         }
 
-        private static int MatchScore(string videoName, string subName)
+        private static bool IsSmallNumberToken(string tok)
         {
-            var a = Tokens(videoName);
-            var b = new HashSet<string>(Tokens(subName));
-            if (a.Count == 0 || b.Count == 0) return 0;
+            int n;
+            return !string.IsNullOrEmpty(tok) && tok.Length <= 2 && int.TryParse(tok, out n) && n >= 1 && n <= 99;
+        }
+
+        internal static int MatchScore(string videoName, string subName)
+        {
+            int zhBonus = Regex.IsMatch(subName ?? "", @"(chs|chi|zh|hans|hant|双语|雙語|简中|繁中|中文|字幕|中字|双字)", RegexOptions.IgnoreCase) ? 15 : 0;
+
+            // Tier 1: Exact video stem or exact video stem + separator prefix (highest precision)
+            int prefixScore = ExactStemPrefixScore(videoName, subName);
+            if (prefixScore > 0) return prefixScore + zhBonus;
+
+            // Tier 2: Core title token match after removing technical/codec/language/stopword noise
+            int vYear, sYear;
+            var vList = CoreTitleTokens(videoName, out vYear);
+            var sList = CoreTitleTokens(subName, out sYear);
+            if (vList.Count == 0 || sList.Count == 0) return 0;
+
+            // Conflicting explicit release years (e.g. 2008 vs 2012) must not match
+            if (vYear > 0 && sYear > 0 && vYear != sYear) return 0;
+
+            var vSet = new HashSet<string>(vList, StringComparer.Ordinal);
+            var sSet = new HashSet<string>(sList, StringComparer.Ordinal);
+
+            // Conflicting sequel/part numbers (e.g. `死神来了 1` vs `死神来了 2`, `iron man 2` vs `iron man 3`)
+            var vNums = new HashSet<string>(StringComparer.Ordinal);
+            var sNums = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var t in vSet) if (IsSmallNumberToken(t)) vNums.Add(t);
+            foreach (var t in sSet) if (IsSmallNumberToken(t)) sNums.Add(t);
+            if (vNums.Count > 0 && sNums.Count > 0)
+            {
+                bool numOverlap = false;
+                foreach (var n in vNums) if (sNums.Contains(n)) { numOverlap = true; break; }
+                if (!numOverlap) return 0;
+            }
+
             int hit = 0;
-            foreach (var t in a) if (b.Contains(t)) hit++;
+            foreach (var t in vSet)
+            {
+                if (sSet.Contains(t)) hit++;
+            }
             if (hit == 0) return 0;
-            int score = (int)Math.Round(100.0 * hit / a.Count);
-            if (Regex.IsMatch(subName ?? "", @"(chs|chi|zh|双语|简中|中文|字幕|中字)", RegexOptions.IgnoreCase)) score += 15;
-            return score;
+
+            double vCov = (double)hit / vSet.Count;
+            double sCov = (double)hit / sSet.Count;
+
+            bool strong = (sCov >= 0.99 && vCov >= 0.50)
+                || (vCov >= 0.99 && sCov >= 0.50)
+                || (hit >= 2 && vCov >= 0.60 && sCov >= 0.60);
+            if (!strong) return 0;
+
+            int score = (int)Math.Round(400.0 * vCov + 400.0 * sCov);
+            if (vYear > 0 && vYear == sYear) score += 40;
+            return score + zhBonus;
+        }
+
+        private sealed class SubCandidate
+        {
+            public QuarkFileEntry Sub;
+            public string Key;
+            public int Score;
+            public bool Exclusive;
         }
 
         public static void AttachSubtitlesByPath(List<MediaItem> items, List<QuarkFileEntry> subs)
@@ -1301,6 +1453,11 @@ namespace Rialto
                 }
             }
 
+            // Pass 1: Collect candidate subtitles for every item and record each subtitle's highest match score
+            // across all items, so shared-folder subtitles never cross-contaminate sibling movies.
+            var itemCandidates = new List<List<SubCandidate>>(items.Count);
+            var bestClaimScore = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
             foreach (var item in items)
             {
                 // Anchor directories owned by this item (video dir, BDMV/VIDEO_TS disc root & movie wrapper, TV series root)
@@ -1322,8 +1479,6 @@ namespace Rialto
                     {
                         string discLeaf = GetLeafName(logicalDir);
                         if (!string.IsNullOrEmpty(discLeaf)) discMatchNames.Add(discLeaf);
-                        // For Blu-ray/DVD discs placed inside a per-movie wrapper folder (e.g. `死神来了3 (2006)/Final.Destination.3.../BDMV/STREAM/00000.m2ts`),
-                        // include the wrapper folder as an anchor when it is not a shared root/collection directory.
                         if (logicalDir != "/")
                         {
                             string wrapDir = GetParentDir(logicalDir);
@@ -1338,7 +1493,6 @@ namespace Rialto
                     }
                     else if (item.Kind == "tv")
                     {
-                        // Climb through season/edition wrapper folders up to the series root (max 3 levels), stopping before shared roots.
                         string cur = logicalDir;
                         for (int depth = 0; depth < 3 && cur != "/"; depth++)
                         {
@@ -1364,8 +1518,6 @@ namespace Rialto
                     }
                     else
                     {
-                        // Non-disc movie: if placed inside an edition-only subfolder (e.g. `Movie/4K/movie.mkv`), climb once to movie folder;
-                        // otherwise only allow filename-matched loose subtitles in the parent folder (never cross-movie child folders).
                         if (logicalDir != "/")
                         {
                             string parent = GetParentDir(logicalDir);
@@ -1380,11 +1532,13 @@ namespace Rialto
                     }
                 }
 
-                var cands = new List<Tuple<QuarkFileEntry, int>>();
-                var seenFids = new HashSet<string>();
+                var cands = new List<SubCandidate>();
+                var seenFids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 Action<QuarkFileEntry, bool> consider = delegate(QuarkFileEntry s, bool exclusiveDir)
                 {
-                    if (!seenFids.Add(s.Fid)) return;
+                    string sProv = string.IsNullOrEmpty(s.Provider) ? "quark" : s.Provider;
+                    string sKey = sProv + ":" + s.Fid;
+                    if (!seenFids.Add(sKey)) return;
                     int best = 0;
                     foreach (var f in item.Files)
                     {
@@ -1399,10 +1553,21 @@ namespace Rialto
                             if (sc > best) best = sc;
                         }
                         if (best == 0 && !string.IsNullOrEmpty(item.Title))
-                            best = MatchScore(item.Title, s.Name);
+                        {
+                            string discTitle = item.Year.HasValue ? (item.Title + " " + item.Year.Value) : item.Title;
+                            int sc = MatchScore(discTitle, s.Name);
+                            if (sc > best) best = sc;
+                        }
                     }
                     if (best == 0 && !exclusiveDir) return;
-                    cands.Add(Tuple.Create(s, best));
+
+                    cands.Add(new SubCandidate { Sub = s, Key = sKey, Score = best, Exclusive = exclusiveDir });
+                    if (best > 0)
+                    {
+                        int prev;
+                        if (!bestClaimScore.TryGetValue(sKey, out prev) || best > prev)
+                            bestClaimScore[sKey] = best;
+                    }
                 };
 
                 foreach (var dk in anchorDirs)
@@ -1429,7 +1594,6 @@ namespace Rialto
                             string sDirKey = sProv + ":" + sDir;
                             int childSubItems = 0;
                             subtreeItemCount.TryGetValue(sDirKey, out childSubItems);
-                            // Never steal subtitles from a child directory containing another distinct media item
                             if (childSubItems > 0 && !anchorDirs.Contains(sDirKey)) continue;
                             if (exclusiveDir)
                             {
@@ -1437,14 +1601,12 @@ namespace Rialto
                             }
                             else if (childSubItems == 0 && SubFolderHintRe.IsMatch(GetLeafName(sDir)))
                             {
-                                // Shared directory with a dedicated `Subs/` folder: allow only filename-matched subtitles
                                 consider(s, false);
                             }
                         }
                     }
 
                     // 3. Subtitles in 2-level nested subtitle subfolders inside an exclusive anchor directory
-                    //    (e.g. SeriesRoot/外挂字幕/Season 1/01.ass or Season 1/Subs/CHS/01.ass)
                     List<QuarkFileEntry> grandSubs;
                     if (exclusiveDir && byGrandChildOf.TryGetValue(dk, out grandSubs))
                     {
@@ -1467,7 +1629,7 @@ namespace Rialto
                     }
                 }
 
-                // 4. Shared parent directory fallback: ONLY direct filename-matched subtitles (never sibling movie folders!)
+                // 4. Shared parent directory fallback: ONLY direct filename-matched subtitles
                 foreach (var pk in looseParentDirs)
                 {
                     if (anchorDirs.Contains(pk)) continue;
@@ -1478,15 +1640,47 @@ namespace Rialto
                     }
                 }
 
-                if (cands.Count == 0) continue;
-                cands.Sort(delegate(Tuple<QuarkFileEntry, int> x, Tuple<QuarkFileEntry, int> y) { return y.Item2.CompareTo(x.Item2); });
+                itemCandidates.Add(cands);
+            }
+
+            // Pass 2: Assign subtitles to each item, enforcing ownership in shared directories
+            // so a subtitle claimed by one movie is never attached to a sibling movie.
+            for (int idx = 0; idx < items.Count; idx++)
+            {
+                var item = items[idx];
+                var rawCands = itemCandidates[idx];
+                if (rawCands.Count == 0) continue;
+
+                var kept = new List<SubCandidate>();
+                for (int i = 0; i < rawCands.Count; i++)
+                {
+                    var c = rawCands[i];
+                    int topScore = 0;
+                    bestClaimScore.TryGetValue(c.Key, out topScore);
+                    if (c.Exclusive)
+                    {
+                        if (c.Score > 0 || topScore == 0) kept.Add(c);
+                    }
+                    else
+                    {
+                        if (c.Score > 0 && c.Score >= topScore) kept.Add(c);
+                    }
+                }
+                if (kept.Count == 0) continue;
+
+                kept.Sort(delegate(SubCandidate x, SubCandidate y)
+                {
+                    int cmp = y.Score.CompareTo(x.Score);
+                    if (cmp != 0) return cmp;
+                    return string.Compare(x.Sub.Name, y.Sub.Name, StringComparison.OrdinalIgnoreCase);
+                });
 
                 item.Subtitles.Clear();
                 int cap = item.Kind == "tv" ? Math.Max(400, item.Files.Count * 4) : 16;
-                int take = Math.Min(cap, cands.Count);
+                int take = Math.Min(cap, kept.Count);
                 for (int i = 0; i < take; i++)
                 {
-                    var s = cands[i].Item1;
+                    var s = kept[i].Sub;
                     item.Subtitles.Add(new SubtitleTrack
                     {
                         Provider = string.IsNullOrEmpty(s.Provider) ? "quark" : s.Provider,
