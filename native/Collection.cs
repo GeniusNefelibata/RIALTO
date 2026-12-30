@@ -32,7 +32,8 @@ namespace Rialto {
     }
     static bool HasLogo(AppStore db,MediaItem i){
         var id=MainViews.ArtKey(i);var mode=db.GetPrefStr(Pref(id),"");
-        return Custom(db,mode)||File.Exists(PathFor(db,id));
+        bool zh=IsChineseOrigin(i);
+        return Custom(db,mode)||File.Exists(PathFor(db,id,zh))||(zh && File.Exists(PathFor(db,id,false)));
     }
     static bool HasArt(AppStore db,MediaItem i){
         var id=MainViews.ArtKey(i);
@@ -40,7 +41,7 @@ namespace Rialto {
     }
     internal static string Summary(AppStore db){
         var all=db.GetLibrarySnapshot();
-        return "全库 "+all.Count+" 部    ·    4K 剧照 "+all.Count(i=>HasArt(db,i))+"    ·    英文 Logo "+all.Count(i=>HasLogo(db,i));
+        return "全库 "+all.Count+" 部    ·    横版剧照 "+all.Count(i=>HasArt(db,i))+"    ·    片名 Logo "+all.Count(i=>HasLogo(db,i));
     }
     internal static void Manage(Window owner,AppStore db){
         var stack=new StackPanel();var w=Sheet(owner,"素材管理",stack);
@@ -60,7 +61,7 @@ namespace Rialto {
                 var row=new DockPanel{Margin=new Thickness(0,6,0,6)};
                 var b=CinemaTheme.CreateGlassButton("重试",null,34,13);
                 b.Click+=delegate{Retry(db,i);};DockPanel.SetDock(b,Dock.Right);row.Children.Add(b);
-                var label=Liquid.Text(i.DisplayTitle+"    "+(HasArt(db,i)?"":"缺 4K 剧照  ")+(HasLogo(db,i)?"":"缺 Logo  ")+
+                var label=Liquid.Text(i.DisplayTitle+"    "+(HasArt(db,i)?"":"缺横版剧照  ")+(HasLogo(db,i)?"":"缺 Logo  ")+
                     (db.GetPrefStr(Pref(id),"")=="text"?"已选择文字片名  ":"")+Status(id),14,Brushes.White,FontWeights.Normal);
                 label.TextWrapping=TextWrapping.Wrap;label.VerticalAlignment=VerticalAlignment.Center;
                 row.Children.Add(label);rows.Children.Add(row);
@@ -79,10 +80,16 @@ namespace Rialto {
         var m=item.Meta;if(m==null)return null;
         string kind=item.Kind=="tv"?"tv":"movie";
         int year=m.Year??item.Year??0;
+        if(kind=="tv"){
+            int sn=MetadataService.ExtractSeasonNumberFromTitle(m.Title);
+            if(sn<=0)sn=MetadataService.ExtractSeasonNumberFromTitle(m.OriginalTitle);
+            if(sn>=2 && year>1950+sn) year=year-(sn-1);
+        }
         var titles=Titles(m.OriginalTitle,m.Title,kind);
         if(year<1880||titles.Length==0)return null;
+        bool zh=IsChineseOrigin(item);
         await gate.WaitAsync();
-        try{return await Task.Run(()=>Resolve(db,MainViews.ArtKey(item),kind,titles,year));}
+        try{return await Task.Run(()=>Resolve(db,MainViews.ArtKey(item),kind,titles,year,zh));}
         finally{gate.Release();}
     }
     static BitmapSource Decode(byte[] data,int width){
@@ -92,7 +99,8 @@ namespace Rialto {
         }
     }
     internal static void Gallery(Window owner,AppStore db,MediaItem item,bool logo,Action<string> apply){
-        var stack=new StackPanel();var w=Sheet(owner,logo?"选择英文 Logo":"选择 4K 横屏剧照",stack);
+        bool zh=IsChineseOrigin(item);
+        var stack=new StackPanel();var w=Sheet(owner,logo?(zh?"选择中文 / 英文 Logo":"选择片名 Logo"):"选择横屏剧照",stack);
         var info=Liquid.Text("正在查找可用素材…",14,CinemaTheme.MutedBrush,FontWeights.Normal);
         info.Margin=new Thickness(0,14,0,14);stack.Children.Add(info);
         var tiles=new WrapPanel();stack.Children.Add(tiles);
@@ -101,8 +109,29 @@ namespace Rialto {
                 var resource=await Resource(db,item);
                 if(resource==null){info.Text="未能确认影片，请核对片名和年份。";return;}
                 if(!w.IsVisible)return;
-                var html=await http.GetStringAsync(resource+(logo?"/images/logos?image_language=en":"/images/backdrops"));
-                var urls=(logo?Candidates(html):UhdArt.Candidates(html)).Distinct().ToList();
+                var urls=new List<string>();
+                if(logo){
+                    if(zh){
+                        try{
+                            var zhHtml=await http.GetStringAsync(resource+"/images/logos?image_language=zh");
+                            urls.AddRange(Candidates(zhHtml,true));
+                        }catch{}
+                    }
+                    try{
+                        var enHtml=await http.GetStringAsync(resource+"/images/logos?image_language=en");
+                        urls.AddRange(Candidates(enHtml,false));
+                    }catch{}
+                    if(!zh && urls.Count==0){
+                        try{
+                            var zhHtml=await http.GetStringAsync(resource+"/images/logos?image_language=zh");
+                            urls.AddRange(Candidates(zhHtml,true));
+                        }catch{}
+                    }
+                }else{
+                    var html=await http.GetStringAsync(resource+"/images/backdrops");
+                    urls.AddRange(UhdArt.Candidates(html));
+                }
+                urls=urls.Distinct().ToList();
                 foreach(var candidate in urls){
                     if(!w.IsVisible)return;
                     var url=candidate;
@@ -118,7 +147,7 @@ namespace Rialto {
                             tiles.IsEnabled=false;info.Text="正在下载并校验原图…";
                             try{
                                 var data=await http.GetByteArrayAsync(url);
-                                if(!await Task.Run(()=>logo?Valid(data,720):UhdArt.Valid(data)))throw new InvalidDataException();
+                                if(!await Task.Run(()=>logo?Valid(data,300,false):UhdArt.Valid(data)))throw new InvalidDataException();
                                 if(!w.IsVisible)return;
                                 var file="custom_"+(logo?"logo_":"uhd_")+AppStore.Sha1Short(url,24)+(logo?".png":".jpg");
                                 Directory.CreateDirectory(db.CoverDir);

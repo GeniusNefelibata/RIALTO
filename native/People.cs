@@ -57,7 +57,7 @@ namespace Rialto {
         return d;
     }
 
-    static string ToSimp(string s){
+    internal static string ToSimp(string s){
         if(string.IsNullOrEmpty(s))return "";
         char[] arr=null;
         for(int i=0;i<s.Length;i++){

@@ -20,7 +20,7 @@ namespace Rialto
     {
         private static readonly byte[] CancelledRange = new byte[0];
         private const int MIB = 1024 * 1024;
-        private const int MAX_ACCEL_CONCURRENCY = 6;
+        private const int MAX_ACCEL_CONCURRENCY = 4;
         private const int PREFETCH_AHEAD = MAX_ACCEL_CONCURRENCY + 2;
         private const int MAX_RAM_CHUNKS = 20;               // 80 MiB hot RAM LRU
         private const long MAX_DISK_POOL_BYTES = 384L * MIB; // 384 MiB secondary disk pool per stream
@@ -32,10 +32,10 @@ namespace Rialto
         private const int CONNECT_TIMEOUT_MS = 6500;
         private const int READ_STALL_TIMEOUT_MS = 7500;
         private const int MAX_CHUNK_ATTEMPTS = 4;
-        public int HedgeDelayMs = 2000;
-        public int DirectHedgeDelayMs = 550;
-        public int StragglerWindowMs = 1500;
-        public double StragglerThresholdBps = 750 * 1024;
+        public int HedgeDelayMs = 3500;
+        public int DirectHedgeDelayMs = 2500;
+        public int StragglerWindowMs = 3500;
+        public double StragglerThresholdBps = 120 * 1024;
         public int RateLimitCooldownMs = 20000;
         public bool EnableDiskPool = true;
         public volatile int LastUpstreamStatus;
@@ -379,7 +379,7 @@ namespace Rialto
                 Referer = string.IsNullOrEmpty(referer) ? "https://pan.quark.cn/" : referer,
                 Origin = origin ?? "",
                 ContentType = GuessContentType(cleanExt),
-                Ahead = knownSize >= 2L * 1024 * 1024 * 1024 ? 6 : 4,
+                Ahead = knownSize >= 2L * 1024 * 1024 * 1024 ? 4 : 3,
                 // Chain 96 MiB on standard streams and 192 MiB on >=2 GiB high-bitrate streams.
                 ChainChunks = knownSize >= 2L * 1024 * 1024 * 1024 ? 48 : 24,
                 // Reduce request overhead on large originals without adding connections.
@@ -628,7 +628,13 @@ namespace Rialto
         private int RecordRateLimit(StreamEntry entry, HttpResponseMessage res)
         {
             int retryMs = ParseRetryAfterMs(res);
-            long cooldownMs = Math.Max(RateLimitCooldownMs, retryMs);
+            RecordSoftThrottle(entry, Math.Max(RateLimitCooldownMs, retryMs));
+            return retryMs;
+        }
+
+        private void RecordSoftThrottle(StreamEntry entry, long cooldownMs)
+        {
+            if (entry == null || cooldownMs <= 0) return;
             long until = JsonHelper.NowMs() + cooldownMs;
             while (true)
             {
@@ -636,7 +642,6 @@ namespace Rialto
                 if (until <= cur) break;
                 if (Interlocked.CompareExchange(ref entry.ThrottleUntilMs, until, cur) == cur) break;
             }
-            return retryMs;
         }
 
         private static bool IsThrottled(StreamEntry entry)
@@ -924,7 +929,7 @@ namespace Rialto
                                     if (rangeEnd - pos > 4L * entry.ChunkSize)
                                     {
                                         DropDistantPrefetch(entry, firstChunkIdx);
-                                        if (entry.TotalSize >= 16L * 1024 * 1024 * 1024) entry.Ahead = PREFETCH_AHEAD;
+                                        if (entry.TotalSize >= 16L * 1024 * 1024 * 1024) entry.Ahead = MAX_ACCEL_CONCURRENCY;
                                     }
                                     entry.LastReadChunk = firstChunkIdx;
                                     long firstChunkEnd = Math.Min(rangeEnd, Math.Min(total - 1, firstChunkStart + entry.ChunkSize - 1));
@@ -943,7 +948,7 @@ namespace Rialto
                             if (pos == rangeStart && rangeEnd - pos > 4L * entry.ChunkSize)
                             {
                                 DropDistantPrefetch(entry, chunkIdx);
-                                if (entry.TotalSize >= 16L * 1024 * 1024 * 1024) entry.Ahead = PREFETCH_AHEAD;
+                                if (entry.TotalSize >= 16L * 1024 * 1024 * 1024) entry.Ahead = MAX_ACCEL_CONCURRENCY;
                             }
                             if (client.Client.Poll(0, SelectMode.SelectRead) && client.Available == 0) return;
                             entry.LastReadChunk = chunkIdx;
@@ -1008,7 +1013,8 @@ namespace Rialto
                                     int relOff = offset - activeBase;
                                     Task<int> waitTask = activeRead.AvailableAsync(relOff);
                                     int available;
-                                    if (hedgeCts == null && hedgeCount < 2 && !waitTask.IsCompleted && !activeRead.Complete.IsCompleted && HedgeDelayMs > 0)
+                                    if (hedgeCts == null && hedgeCount < 1 && !waitTask.IsCompleted && !activeRead.Complete.IsCompleted
+                                        && !IsThrottled(entry) && HedgeDelayMs > 0)
                                     {
                                         Task delayTask = Task.Delay(HedgeDelayMs, ct);
                                         Task first = await Task.WhenAny(waitTask, delayTask).ConfigureAwait(false);
@@ -1211,16 +1217,18 @@ namespace Rialto
             }
         }
 
-        private async Task<DirectFirstRead> OpenDirectAndReadFirstAsync(StreamEntry entry, long pos, long directEnd, bool freshConnection, CancellationToken ct)
+        private async Task<DirectFirstRead> OpenDirectAndReadFirstAsync(StreamEntry entry, long pos, long directEnd, bool freshConnection, CancellationToken ct, int connectTimeoutMs = CONNECT_TIMEOUT_MS)
         {
             HttpResponseMessage res = null;
             Stream upstream = null;
+            bool gotHeaders = false;
             try
             {
                 using (var opCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
                 {
-                    opCts.CancelAfter(CONNECT_TIMEOUT_MS);
+                    opCts.CancelAfter(connectTimeoutMs);
                     res = await SendUpstreamAsync(entry, pos, directEnd, freshConnection, opCts.Token).ConfigureAwait(false);
+                    gotHeaders = true;
 
                     bool validStatus = false;
                     if (res.StatusCode == HttpStatusCode.PartialContent)
@@ -1263,6 +1271,20 @@ namespace Rialto
                     return ok;
                 }
             }
+            catch (OperationCanceledException)
+            {
+                if (!ct.IsCancellationRequested)
+                {
+                    if (!gotHeaders) RecordSoftThrottle(entry, RateLimitCooldownMs);
+                    string phase = gotHeaders
+                        ? ("Direct read timeout (" + READ_STALL_TIMEOUT_MS + "ms)")
+                        : ("Direct connect timeout (" + connectTimeoutMs + "ms)");
+                    RecordUpstreamError(0, phase + " range=" + pos + "-" + directEnd);
+                }
+                try { if (upstream != null) upstream.Dispose(); } catch { }
+                try { if (res != null) res.Dispose(); } catch { }
+                return null;
+            }
             catch (Exception ex)
             {
                 if (!ct.IsCancellationRequested)
@@ -1293,13 +1315,13 @@ namespace Rialto
             }, TaskContinuationOptions.ExecuteSynchronously);
         }
 
-        private async Task<DirectFirstRead> OpenDirectWithFastHedgeAsync(StreamEntry entry, long pos, long directEnd, bool allowHedge, bool freshPrimary, CancellationToken ct)
+        private async Task<DirectFirstRead> OpenDirectWithFastHedgeAsync(StreamEntry entry, long pos, long directEnd, bool allowHedge, bool freshPrimary, CancellationToken ct, int connectTimeoutMs = CONNECT_TIMEOUT_MS)
         {
             if (!allowHedge || DirectHedgeDelayMs <= 0)
-                return await OpenDirectAndReadFirstAsync(entry, pos, directEnd, freshPrimary, ct).ConfigureAwait(false);
+                return await OpenDirectAndReadFirstAsync(entry, pos, directEnd, freshPrimary, ct, connectTimeoutMs).ConfigureAwait(false);
 
             var primaryCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            Task<DirectFirstRead> primaryTask = OpenDirectAndReadFirstAsync(entry, pos, directEnd, freshPrimary, primaryCts.Token);
+            Task<DirectFirstRead> primaryTask = OpenDirectAndReadFirstAsync(entry, pos, directEnd, freshPrimary, primaryCts.Token, connectTimeoutMs);
             Task delayTask = Task.Delay(DirectHedgeDelayMs, ct);
             Task first = await Task.WhenAny(primaryTask, delayTask).ConfigureAwait(false);
             if (first == primaryTask)
@@ -1315,9 +1337,9 @@ namespace Rialto
                 return null;
             }
 
-            // Primary connection stalled on connect or first byte: race a fresh TCP socket and keep whichever delivers first.
+            // Primary connection stalled on connect or first byte: race a fresh TCP socket (rotates DNS IP via EnableDnsRoundRobin) and keep whichever delivers first.
             var hedgeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            Task<DirectFirstRead> hedgeTask = OpenDirectAndReadFirstAsync(entry, pos, directEnd, true, hedgeCts.Token);
+            Task<DirectFirstRead> hedgeTask = OpenDirectAndReadFirstAsync(entry, pos, directEnd, true, hedgeCts.Token, connectTimeoutMs);
             Task winner = await Task.WhenAny(primaryTask, hedgeTask).ConfigureAwait(false);
             if (winner == hedgeTask)
             {
@@ -1388,7 +1410,8 @@ namespace Rialto
                     int rateLimitWaitMs = 0;
                     string urlSnap = entry.RemoteUrl;
                     bool allowHedge = (attempt == 0 && bytesForwarded == 0 && !IsThrottled(entry));
-                    DirectFirstRead opened = await OpenDirectWithFastHedgeAsync(entry, pos, directEnd, allowHedge, attempt > 0, ct).ConfigureAwait(false);
+                    int connectTimeoutMs = attempt == 0 ? CONNECT_TIMEOUT_MS : (attempt == 1 ? 8000 : 9500);
+                    DirectFirstRead opened = await OpenDirectWithFastHedgeAsync(entry, pos, directEnd, allowHedge, attempt > 0, ct, connectTimeoutMs).ConfigureAwait(false);
                     if (ct.IsCancellationRequested)
                     {
                         if (opened != null) opened.Dispose();
@@ -1673,13 +1696,13 @@ namespace Rialto
         {
             foreach (var entry in _entries.Values)
             {
-                // Fill deep buffer briskly up to 35s with WAF-friendly concurrency, then cruise gently up to 180s.
+                // Keep concurrency WAF-friendly (2..4) so peak-hour throttling never snowballs into connection storms.
                 if (buffered < 35)
-                    entry.Ahead = rate >= 4 * MIB ? PREFETCH_AHEAD : 6;
+                    entry.Ahead = rate >= 4 * MIB ? MAX_ACCEL_CONCURRENCY : 3;
                 else if (buffered < 90)
-                    entry.Ahead = rate >= 4 * MIB ? 6 : 5;
+                    entry.Ahead = 3;
                 else
-                    entry.Ahead = 4;
+                    entry.Ahead = 2;
             }
         }
 
@@ -2034,6 +2057,8 @@ namespace Rialto
                     bool needRefreshOnError = false;
                     bool useFresh = freshConnection || attempt > 0;
                     int beforeAttemptBytes = totalRead;
+                    bool gotHeaders = false;
+                    bool evictedSlow = false;
                     try
                     {
                         using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
@@ -2041,6 +2066,7 @@ namespace Rialto
                             connectCts.CancelAfter(CONNECT_TIMEOUT_MS);
                             using (var res = await SendUpstreamAsync(entry, start + totalRead, end, useFresh, connectCts.Token, isSpeculative).ConfigureAwait(false))
                             {
+                                gotHeaders = true;
                                 connectCts.CancelAfter(Timeout.Infinite);
                                 bool validStatus = false;
                                 if (res.StatusCode == HttpStatusCode.PartialContent)
@@ -2088,14 +2114,18 @@ namespace Rialto
                                             totalRead += n;
                                             read.Publish(totalRead);
                                             RecordBytes(n);
-                                            // Evict zombie speculative connections (<350 KB/s after 6.5s) and retry on a fresh socket.
-                                            if (isSpeculative && attempt + 1 < MAX_CHUNK_ATTEMPTS && totalRead < expectedLen)
+                                            // Evict only truly dead/zombie speculative sockets (<48 KB/s after 8s) and never during throttle cooldown.
+                                            if (isSpeculative && !IsThrottled(entry) && attempt + 1 < MAX_CHUNK_ATTEMPTS && totalRead < expectedLen)
                                             {
                                                 long elapsedMs = JsonHelper.NowMs() - attemptStartMs;
-                                                if (elapsedMs >= 6500)
+                                                if (elapsedMs >= 8000)
                                                 {
                                                     double avgBps = ((totalRead - attemptStartBytes) * 1000.0) / elapsedMs;
-                                                    if (avgBps < 350 * 1024) break;
+                                                    if (avgBps < 48 * 1024)
+                                                    {
+                                                        evictedSlow = true;
+                                                        break;
+                                                    }
                                                 }
                                             }
                                         }
@@ -2103,7 +2133,7 @@ namespace Rialto
 
                                         if (totalRead == expectedLen)
                                             return buf;
-                                        if (totalRead > beforeAttemptBytes && progressBonus < 2)
+                                        if (!evictedSlow && totalRead > beforeAttemptBytes && progressBonus < 2)
                                         {
                                             progressBonus++;
                                             attempt = Math.Max(0, attempt - 1);
@@ -2116,9 +2146,14 @@ namespace Rialto
                     }
                     catch (Exception ex)
                     {
+                        if (!gotHeaders && ex is OperationCanceledException && !ct.IsCancellationRequested)
+                        {
+                            RecordSoftThrottle(entry, RateLimitCooldownMs);
+                            rateLimitWaitMs = Math.Max(rateLimitWaitMs, isSpeculative ? 1500 : 600);
+                        }
                         if (!isSpeculative && !ct.IsCancellationRequested)
                             RecordUpstreamError(0, "Chunk " + FormatExceptionShort(ex) + " range=" + (start + totalRead) + "-" + end);
-                        if (totalRead > beforeAttemptBytes && progressBonus < 2)
+                        if (!evictedSlow && totalRead > beforeAttemptBytes && progressBonus < 2)
                         {
                             progressBonus++;
                             attempt = Math.Max(0, attempt - 1);
@@ -2135,7 +2170,7 @@ namespace Rialto
                     {
                         if (!refreshedNow)
                         {
-                            int delayMs = rateLimitWaitMs > 0 ? rateLimitWaitMs : (attempt == 0 ? 100 : (attempt == 1 ? 250 : 500));
+                            int delayMs = rateLimitWaitMs > 0 ? rateLimitWaitMs : (attempt == 0 ? 350 : (attempt == 1 ? 800 : 1500));
                             try { await Task.Delay(delayMs, ct).ConfigureAwait(false); } catch { return null; }
                         }
                     }

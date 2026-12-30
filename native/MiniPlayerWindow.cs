@@ -410,7 +410,9 @@ namespace Rialto
         {
             if (double.IsNaN(aspect) || double.IsInfinity(aspect) || aspect <= 0.1)
                 return 16.0 / 9.0;
-            return Math.Max(1.25, Math.Min(2.55, aspect));
+            // Match native ratio for 4:3 ~ 2:1 (zero black bars), gently cap ultra-wide 2.35:1+ films at 2.0:1
+            // so the floating window stays well-proportioned and hover HUD bars do not crowd the center frame.
+            return Math.Max(1.25, Math.Min(2.0, aspect));
         }
 
         private void GetDpiScale(out double dpiX, out double dpiY)

@@ -30,13 +30,20 @@ namespace Rialto
         }
         public static List<MediaItem> SelectSlides(List<MediaItem> all,AppStore db)
         {
-            var pool=all.Where(i=>!StudioArt.Hidden(db,i)&&Clarity(StudioArt.Still(db,i,null))==5).OrderByDescending(i=>i.RatingValue).ToList();
+            var pool4k=all.Where(i=>!StudioArt.Hidden(db,i)&&Clarity(StudioArt.Still(db,i,null))==5).OrderByDescending(i=>i.RatingValue).ToList();
+            var poolHd=all.Where(i=>!StudioArt.Hidden(db,i)&&Clarity(StudioArt.Still(db,i,null))==4).OrderByDescending(i=>i.RatingValue).ToList();
             var picks=new List<MediaItem>();
-            Action<IEnumerable<MediaItem>,int> take=(source,n)=>picks.AddRange(source.Where(i=>!picks.Contains(i)).Take(n).ToList());
+            Action<IEnumerable<MediaItem>,int> take=(source,n)=>{if(n>0)picks.AddRange(source.Where(i=>!picks.Contains(i)).Take(n).ToList());};
             var day=DateTime.Today.ToString("yyyyMMdd");
-            var shuffle=pool.OrderBy(i=>AppStore.Sha1Short(day+"|"+i.Id,16)).ToList();
-            take(pool.OrderByDescending(i=>i.AddedAt),2);take(pool.Where(i=>i.Kind=="movie"),2);
-            take(shuffle.Where(i=>i.Kind=="tv"),1);take(shuffle,6-picks.Count);return picks;
+            var shuffle4k=pool4k.OrderBy(i=>AppStore.Sha1Short(day+"|"+i.Id,16)).ToList();
+            take(pool4k.OrderByDescending(i=>i.AddedAt),2);take(pool4k.Where(i=>i.Kind=="movie"),2);
+            take(shuffle4k.Where(i=>i.Kind=="tv"),1);take(shuffle4k,6-picks.Count);
+            if(picks.Count<6 && poolHd.Count>0){
+                var shuffleHd=poolHd.OrderBy(i=>AppStore.Sha1Short(day+"|"+i.Id,16)).ToList();
+                take(poolHd.OrderByDescending(i=>i.AddedAt),Math.Min(2,6-picks.Count));
+                take(shuffleHd,6-picks.Count);
+            }
+            return picks;
         }
         readonly List<MediaItem> items;
         readonly AppStore store;
@@ -229,7 +236,7 @@ namespace Rialto
             ArrangeType();
             var path=StudioArt.Still(store,item,store.ResolveBackdropLocalPath(item));
             displayedPath=path;
-            var src=Clarity(path)==5?ImageCache.LoadLocal(path,3840):null;
+            var src=Clarity(path)>=4?ImageCache.LoadLocal(path,3840):null;
             if(src==null){
                 items.RemoveAt(index);
                 if(items.Count>0){index%=items.Count;ShowSlide(animate);}

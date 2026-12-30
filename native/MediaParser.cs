@@ -168,6 +168,8 @@ namespace Rialto
                 || HyphenObfuscatedRe.IsMatch(s)
                 || SpacedCjkRe.IsMatch(s)
                 || CjkAntiCensorSepRe.IsMatch(s)
+                || TitleDeobfuscator.HasEmojiOrRadical(s)
+                || Regex.IsMatch(s, @"[\u4e00-\u9fa5][a-z]{1,6}[\u4e00-\u9fa5]")
                 || Regex.IsMatch(s, @"(?:^|[^\u4e00-\u9fa5])[\u4e00-\u9fa5](?:\s*\.\s*[\u4e00-\u9fa5])+(?:$|[^\u4e00-\u9fa5])");
         }
 
@@ -1114,7 +1116,18 @@ namespace Rialto
                 s = Regex.Replace(s, @"[\s·:：\-]*(?:第\s*(?:\d{1,2}|[一二三四五六七八九十]+)\s*季|Season\s*\d{1,2}|S0?\d{1,2})\s*$", "", RegexOptions.IgnoreCase);
             }
             s = Regex.Replace(s, @"[._]+", " ");
-            s = CollapseSpacedCjk(s);
+            // Preserve 王[丨丶、] when accompanied by other obfuscation (emojis/radicals),
+            // so MetadataService can evaluate both 玉 and 王 variants cleanly.
+            bool keepWangStroke = TitleDeobfuscator.HasEmojiOrRadical(s) && Regex.IsMatch(s, @"王\s*[丨丶、\|｜]");
+            if (keepWangStroke)
+            {
+                s = TitleDeobfuscator.Deobfuscate(s, true, false);
+            }
+            else
+            {
+                if (TitleDeobfuscator.HasEmojiOrRadical(s)) s = TitleDeobfuscator.Deobfuscate(s, false, false);
+                s = CollapseSpacedCjk(s);
+            }
             string cleaned = Regex.Replace(s, @"\s{2,}", " ").Trim(' ', '-', '_', '.', '：', ':', '(', '（');
 
             // If title was inside `【片名】4K` / `[片名] HDR` brackets, recover it instead of dropping the folder!

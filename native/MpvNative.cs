@@ -482,7 +482,7 @@ namespace Rialto
             SetOpt("demuxer-max-back-bytes", "32MiB");
             SetOpt("stream-buffer-size", "64KiB");
             SetOpt("demuxer-mkv-probe-start-time", "no");
-            SetOpt("network-timeout", "20");
+            SetOpt("network-timeout", "28");
             SetOpt("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=5xx,reconnect_delay_max=5");
             SetOpt("tls-verify", "no");
 

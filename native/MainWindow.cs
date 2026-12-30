@@ -1501,7 +1501,7 @@ namespace Rialto
             {
                 _playerOverlay = new PlayerOverlayWindow(
                     this, _store, _quark, _mpvHost,
-                    ClosePlayer, ToggleFullscreen, delegate { return _isFullscreen; }, _net115, ToggleMiniMode);
+                    ClosePlayer, ToggleFullscreen, delegate { return _isFullscreen; }, _net115, ToggleMiniMode, ToggleMiniFullscreenByDoubleClick);
             }
         }
 
@@ -1584,7 +1584,14 @@ namespace Rialto
         private void ToggleMiniMode()
         {
             if (!_playerOpen || _playerOverlay == null || _mpvHost == null) return;
-            if (_inMiniMode) ExitMiniMode(true);
+            if (_inMiniMode) ExitMiniMode(true, false);
+            else EnterMiniMode();
+        }
+
+        private void ToggleMiniFullscreenByDoubleClick()
+        {
+            if (!_playerOpen || _playerOverlay == null || _mpvHost == null) return;
+            if (_inMiniMode) ExitMiniMode(true, true);
             else EnterMiniMode();
         }
 
@@ -1648,7 +1655,7 @@ namespace Rialto
             }));
         }
 
-        private void ExitMiniMode(bool restoreFullView)
+        private void ExitMiniMode(bool restoreFullView, bool forceFullscreen = false)
         {
             if (!_inMiniMode) return;
             _inMiniMode = false;
@@ -1673,7 +1680,7 @@ namespace Rialto
                 if (_mpvHost != null) _mpvHost.RestoreOriginalParent();
                 if (_miniPlayer != null && _miniPlayer.IsVisible) _miniPlayer.Hide();
 
-                if (_wasFullscreenBeforeMini) EnterFullscreen();
+                if (forceFullscreen || _wasFullscreenBeforeMini) EnterFullscreen();
                 else UpdateFrame();
 
                 Activate();

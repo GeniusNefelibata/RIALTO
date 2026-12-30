@@ -20,7 +20,7 @@ namespace Rialto{
     using(var stream=File.OpenRead(file)){
       var b=new BitmapImage();b.BeginInit();b.CacheOption=BitmapCacheOption.OnLoad;b.StreamSource=stream;
       b.CreateOptions=BitmapCreateOptions.IgnoreColorProfile;b.EndInit();
-      if(b.PixelWidth<3840 || b.PixelHeight<2160 || b.PixelWidth<b.PixelHeight*1.28)return null;
+      if(b.PixelWidth<1920 || b.PixelHeight<1080 || b.PixelWidth<b.PixelHeight*1.28)return null;
       b.Freeze();return b;
     }
   }
@@ -85,7 +85,7 @@ namespace Rialto{
         var still=await Task.Run(()=>ReadUhd(path));
         if(request!=ticket)return;
         if(still==null){
-          if(custom!="")MessageBox.Show("请选择至少 3840 × 2160 的横向图片。");
+          if(custom!="")MessageBox.Show("请选择至少 1920 × 1080 的横向图片。");
           return;
         }
         frost=Liquid.Frost(still);
@@ -160,17 +160,17 @@ namespace Rialto{
     };
     Action<string> choose=delegate(string choice){StudioArt.Select(store,item,choice);showArt(Path.Combine(store.CoverDir,choice));};
     HistoryOptions(root,store,item,resume,option);
-    option("在线选择 4K 剧照",delegate{Wordmarks.Gallery(Window.GetWindow(root),store,item,false,choose);});
-    option("在线选择英文 Logo",delegate{Wordmarks.Gallery(Window.GetWindow(root),store,item,true,f=>Wordmarks.Select(store,item,f));});
+    option("在线选择横版剧照",delegate{Wordmarks.Gallery(Window.GetWindow(root),store,item,false,choose);});
+    option("在线选择片名 Logo",delegate{Wordmarks.Gallery(Window.GetWindow(root),store,item,true,f=>Wordmarks.Select(store,item,f));});
     option("重试缺失的背景和 Logo",delegate{Wordmarks.Retry(store,item);});
     option("导入透明 Logo",delegate{Wordmarks.Import(store,item,Window.GetWindow(root));});
     option("使用文字片名",delegate{Wordmarks.Select(store,item,"text");});
     option("恢复自动 Logo",delegate{Wordmarks.Select(store,item,"");});
-    option("导入本地 4K 背景",delegate{
+    option("导入本地横版背景",delegate{
        var dlg=new Microsoft.Win32.OpenFileDialog{Filter="横屏背景|*.jpg;*.jpeg;*.png"};
        if(dlg.ShowDialog(Window.GetWindow(root))!=true)return;
        try{
-         if(ReadUhd(dlg.FileName)==null){MessageBox.Show("需要至少 3840 × 2160 的横图。");return;}
+         if(ReadUhd(dlg.FileName)==null){MessageBox.Show("需要至少 1920 × 1080 的横图。");return;}
          var saved=Path.GetFileName(store.SaveCustomCover("cinema_"+key,dlg.FileName));
          choose(saved);
        }catch{MessageBox.Show("无法导入图片。");}

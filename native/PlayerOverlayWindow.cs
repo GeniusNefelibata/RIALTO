@@ -32,6 +32,7 @@ namespace Rialto
         private readonly Action _onToggleFullscreen;
         private readonly Func<bool> _isFullscreen;
         private readonly Action _onToggleMiniMode;
+        private readonly Action _onCenterDoubleClick;
 
         private MediaItem _item;
         private MediaFile _file;
@@ -149,7 +150,6 @@ namespace Rialto
         private bool _episodeDrawerOpen;
         private int _activeSeason = 1;
         private bool _uiVisible = true;
-        private DateTime _lastClickAt = DateTime.MinValue;
         private bool _eofHandled;
         private int _autoRecoverCount;
         private long _autoRecoverWindowStartMs;
@@ -181,7 +181,8 @@ namespace Rialto
             Action onToggleFullscreen,
             Func<bool> isFullscreen,
             Netdisk115Client net115 = null,
-            Action onToggleMiniMode = null)
+            Action onToggleMiniMode = null,
+            Action onCenterDoubleClick = null)
         {
             Owner = owner;
             _mainOwner = owner as MainWindow;
@@ -193,6 +194,7 @@ namespace Rialto
             _onToggleFullscreen = onToggleFullscreen;
             _isFullscreen = isFullscreen;
             _onToggleMiniMode = onToggleMiniMode;
+            _onCenterDoubleClick = onCenterDoubleClick;
 
             WindowStyle = WindowStyle.None;
             AllowsTransparency = true;
@@ -928,6 +930,7 @@ namespace Rialto
             _episodeDrawer.Visibility = Visibility.Collapsed;
             _root.Children.Add(_episodeDrawer);
             BuildMiniHud();
+            BuildSurfaceGestures();
 
             /* ---------------- INTERACTIONS ---------------- */
             _root.MouseMove += delegate(object s, MouseEventArgs e)
@@ -1082,6 +1085,17 @@ namespace Rialto
             return pos >= dur - 25 || (dur < 60 && pos >= dur * 0.85);
         }
 
+        private string FriendlyStartupError(Exception ex)
+        {
+            if (ex == null) return "播放加载失败，请点击「重新加载」重试。";
+            string msg = ex.Message ?? "";
+            if (ex is OperationCanceledException || ex is TimeoutException || msg.IndexOf("已取消一个任务", StringComparison.Ordinal) >= 0)
+            {
+                return "获取" + (Is115Current() ? " 115 " : "夸克") + "视频流超时，请检查网络连接（若刚切换代理/网络，请点击「重新加载」重试）。";
+            }
+            return msg;
+        }
+
         private string FormatPlaybackError(string baseErr)
         {
             int upStatus = LocalStreamProxy.Instance.LastUpstreamStatus;
@@ -1100,6 +1114,14 @@ namespace Rialto
             {
                 return (Is115Current() ? "115 网盘" : "夸克网盘")
                     + "当前并发限流（HTTP " + upStatus + "），请稍等几秒后点击「重新加载」。";
+            }
+            if (upStatus == 0 && !string.IsNullOrEmpty(upErr) &&
+                (upErr.IndexOf("timeout", StringComparison.OrdinalIgnoreCase) >= 0
+                 || upErr.IndexOf("TaskCanceledException", StringComparison.OrdinalIgnoreCase) >= 0
+                 || upErr.IndexOf("已取消一个任务", StringComparison.Ordinal) >= 0))
+            {
+                return "连接" + (Is115Current() ? " 115 网盘" : "夸克网盘")
+                    + "视频节点超时（可能是当前 CDN 节点短暂拥堵或网络波动），请点击「重新加载」自动切换节点重试，或尝试切换清晰度。";
             }
             if (!string.IsNullOrEmpty(upErr))
                 return baseErr + "\n（上游异常：" + upErr + "）";
@@ -1148,6 +1170,11 @@ namespace Rialto
 
         private void ShowCenterFeedback(string iconName, string label)
         {
+            if (_isMiniMode)
+            {
+                ShowMiniFeedback(iconName, label);
+                return;
+            }
             _centerBadgeContent.Children.Clear();
             var ic = CinemaTheme.MakeIcon(iconName, 26, CinemaTheme.Accent2Brush);
             _centerBadgeContent.Children.Add(ic);
@@ -1284,6 +1311,7 @@ namespace Rialto
         {
             var nextFile = file ?? (item != null && item.Files.Count > 0 ? item.Files[0] : null);
             if (item == null || nextFile == null) return;
+            CancelPendingSurfaceGestures();
             CancelNext();
             stopAfterEpisode = false;
 
@@ -1570,7 +1598,7 @@ namespace Rialto
                 _playStarted = 0;
                 _isLoadingMedia = false;
                 HideLoading();
-                ShowError(ex.Message);
+                ShowError(FriendlyStartupError(ex));
             }
         }
 
@@ -1781,7 +1809,7 @@ namespace Rialto
                 switchPending = false;
                 _isLoadingMedia = false;
                 HideLoading();
-                ShowError("切换清晰度失败：" + ex.Message);
+                ShowError("切换清晰度失败：" + FriendlyStartupError(ex));
             }
         }
 
@@ -2013,6 +2041,7 @@ namespace Rialto
 
         private void OpenPopup(string kind)
         {
+            CancelPendingSurfaceGestures();
             CancelNext();
             bool alreadySameOpen = (_openPopup == kind && _popupContainer.Visibility == Visibility.Visible);
             if (_episodeDrawerOpen)
@@ -2073,6 +2102,7 @@ namespace Rialto
 
         private void ToggleEpisodeDrawer()
         {
+            CancelPendingSurfaceGestures();
             CancelNext();
             if (_episodeDrawerOpen)
             {
@@ -3076,20 +3106,7 @@ namespace Rialto
             if ((nextPanel != null && nextPanel.IsMouseOver) || volumePanel.IsMouseOver || _topBar.IsMouseOver || _bottomBar.IsMouseOver || _popupContainer.IsMouseOver || _episodeDrawer.IsMouseOver || _errorOverlay.IsMouseOver || _statsCard.IsMouseOver)
                 return;
 
-            var now = DateTime.UtcNow;
-            if ((now - _lastClickAt).TotalMilliseconds < 320)
-            {
-                _lastClickAt = DateTime.MinValue;
-                // Undo the pause/play toggle from click #1 so double-click fullscreen never unexpectedly pauses playback
-                _mpv.TogglePause();
-                _centerBadge.BeginAnimation(UIElement.OpacityProperty, null);
-                _centerBadge.Opacity = 0;
-                if (_onToggleFullscreen != null) _onToggleFullscreen();
-                UpdateFullscreenIcon();
-                return;
-            }
-            _lastClickAt = now;
-            TogglePlayPauseWithFeedback();
+            HandleSurfaceClick(e.GetPosition(_root));
         }
 
         private void OnRootMouseWheel(object sender, MouseWheelEventArgs e)
@@ -3205,6 +3222,7 @@ namespace Rialto
 
         public void ClosePlayer()
         {
+            CancelPendingSurfaceGestures();
             CancelNext();
             _loadGeneration++;
             _subGeneration++;

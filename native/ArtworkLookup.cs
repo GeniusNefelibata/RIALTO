@@ -13,25 +13,43 @@ namespace Rialto {
     internal static class ArtworkLookup {
         static readonly TimeSpan limit=TimeSpan.FromSeconds(2);
         static string Norm(string s){
-            return Regex.Replace(WebUtility.HtmlDecode(s??"").ToLowerInvariant(),@"[^\p{L}\p{N}]","");
+            return Regex.Replace(Wordmarks.ToSimp(WebUtility.HtmlDecode(s??"")).ToLowerInvariant(),@"[^\p{L}\p{N}]","");
         }
         static readonly Regex links=new Regex(@"<a\b[^>]*?\bhref\s*=\s*[""'](?:https://www\.themoviedb\.org)?/(?<kind>movie|tv)/(?<id>\d+)(?:[-/?#][^""']*)?[""'][^>]*>(?<body>[\s\S]{0,1400}?)</a\s*>",RegexOptions.IgnoreCase,limit);
-        static readonly Regex date=new Regex(@"<span\b[^>]*\bclass\s*=\s*[""'][^""']*\brelease_date\b[^""']*[""'][^>]*>[^<]{0,60}?\b((?:18|19|20)\d\d)(?!\d)",RegexOptions.IgnoreCase,limit);
+        static readonly Regex date=new Regex(@"<span\b[^>]*\bclass\s*=\s*[""'][^""']*\brelease_date\b[^""']*[""'][^>]*>[^<]{0,60}?(?<!\d)((?:18|19|20)\d\d)(?!\d)",RegexOptions.IgnoreCase,limit);
         static readonly Regex heading=new Regex(@"<h[23]\b[^>]*>(.*?)</h[23]>",RegexOptions.IgnoreCase|RegexOptions.Singleline,limit);
         static readonly Regex tags=new Regex("<[^>]*>",RegexOptions.None,limit);
+
+        static bool TitleMatches(string rawHeading,HashSet<string> names){
+            string full=Norm(rawHeading);
+            if(full.Length>0 && names.Contains(full))return true;
+            // TMDB zh-CN search headings often include an original-title parenthetical, e.g. "疯狂动物城 (Zootopia)"
+            int lp=rawHeading.IndexOf('(');
+            if(lp>0){
+                string primary=Norm(rawHeading.Substring(0,lp));
+                if(primary.Length>0 && names.Contains(primary))return true;
+                int rp=rawHeading.LastIndexOf(')');
+                if(rp>lp+1){
+                    string inner=Norm(rawHeading.Substring(lp+1,rp-lp-1));
+                    if(inner.Length>0 && names.Contains(inner))return true;
+                }
+            }
+            return false;
+        }
 
         // Bound dates to their own result. Never borrow a year from an adjacent film.
         internal static string Find(string html,string kind,string[] titles,int year,Action<string> log){
             var names=new HashSet<string>(titles.Select(Norm).Where(x=>x.Length>0));
-            var ids=new HashSet<string>();
+            var exactIds=new HashSet<string>();
+            var nearIds=new HashSet<string>();
             int cards=0,dated=0;
             foreach(Match a in links.Matches(html)){
                 if(a.Groups["kind"].Value!=kind)continue;
                 string body=a.Groups["body"].Value;
                 var h=heading.Match(body);
                 if(!h.Success && body.IndexOf("<img",StringComparison.OrdinalIgnoreCase)>=0)continue;
-                string title=Norm(tags.Replace(h.Success?h.Groups[1].Value:body,""));
-                if(title.Length==0)continue;
+                string plain=WebUtility.HtmlDecode(tags.Replace(h.Success?h.Groups[1].Value:body,"")).Trim();
+                if(Norm(plain).Length==0)continue;
                 cards++;
                 int start=a.Index+a.Length;
                 string tail=html.Substring(start,Math.Min(650,html.Length-start));
@@ -40,10 +58,16 @@ namespace Rialto {
                 var d=date.Match(tail);
                 if(!d.Success)continue;
                 dated++;
-                if(d.Groups[1].Value==year.ToString() && names.Contains(title))ids.Add(a.Groups["id"].Value);
+                int cardYear;
+                if(!int.TryParse(d.Groups[1].Value,out cardYear))continue;
+                if(!TitleMatches(plain,names))continue;
+                if(cardYear==year)exactIds.Add(a.Groups["id"].Value);
+                else if(Math.Abs(cardYear-year)==1)nearIds.Add(a.Groups["id"].Value);
             }
-            if(log!=null)log("search bytes="+html.Length+" titles="+cards+" dates="+dated+" matches="+ids.Count);
-            return ids.Count==1?ids.First():null;
+            if(log!=null)log("search bytes="+html.Length+" titles="+cards+" dates="+dated+" matches="+exactIds.Count+(nearIds.Count>0?" near="+nearIds.Count:""));
+            if(exactIds.Count==1)return exactIds.First();
+            if(exactIds.Count==0 && nearIds.Count==1)return nearIds.First();
+            return null;
         }
         static async Task<Dict> Json(HttpClient client,string url,CancellationToken token){
             using(var req=new HttpRequestMessage(HttpMethod.Get,url)){

@@ -50,7 +50,7 @@ namespace Rialto
             string pick=Choice(db,item);
             if(pick.StartsWith("custom_",StringComparison.Ordinal)){
                 string local=Path.Combine(db.CoverDir,Path.GetFileName(pick.Split('|')[0]));
-                if(File.Exists(local)&&Panorama.Clarity(local)==5)return local;
+                if(File.Exists(local)&&Panorama.Clarity(local)>=4)return local;
             }
             var uhd=UhdArt.PathFor(db,MainViews.ArtKey(item));
             if(File.Exists(uhd))return uhd;
@@ -60,8 +60,8 @@ namespace Rialto
         {
             if(new FileInfo(filename).Length>32*1024*1024)throw new IOException("请选择不超过 32 MB 的图片。");
             var test=ImageCache.LoadLocal(filename,240);
-            if(test==null || Panorama.Clarity(filename)!=5)
-                throw new IOException("请选择至少 3840 × 2160 的横图。");
+            if(test==null || Panorama.Clarity(filename)<4)
+                throw new IOException("请选择至少 1920 × 1080 的横图。");
             string saved=db.SaveCustomCover("studio_"+AppStore.Sha1Short(item.Id),filename);
             Select(db,item,Path.GetFileName(saved));
         }

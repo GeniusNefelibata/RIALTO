@@ -52,17 +52,75 @@ namespace Rialto
             }
             return result;
         }
+        static int ParseRuntimeMinutes(string raw){
+            if(string.IsNullOrWhiteSpace(raw))return 0;
+            int mins=0;
+            var hm=Regex.Match(raw,@"(\d+)\s*h",RegexOptions.IgnoreCase);
+            if(hm.Success)mins+=int.Parse(hm.Groups[1].Value)*60;
+            var mm=Regex.Match(raw,@"(\d+)\s*m",RegexOptions.IgnoreCase);
+            if(mm.Success)mins+=int.Parse(mm.Groups[1].Value);
+            return mins;
+        }
+        internal static List<EpisodeInfo> ParseTmdbSeason(string html,int season,int seriesId){
+            var list=new List<EpisodeInfo>();
+            if(string.IsNullOrEmpty(html))return list;
+            var limit=TimeSpan.FromSeconds(2);
+            var cards=Regex.Split(html,@"<div\s+class=""card""",RegexOptions.IgnoreCase,limit);
+            foreach(string card in cards.Skip(1)){
+                var numM=Regex.Match(card,@"<span\s+class=""episode_number"">\s*(\d+)\s*</span>",RegexOptions.IgnoreCase,limit);
+                if(!numM.Success)numM=Regex.Match(card,@"data-episode-number=""(\d+)""",RegexOptions.IgnoreCase,limit);
+                int number;
+                if(!numM.Success || !int.TryParse(numM.Groups[1].Value,out number) || number<1)continue;
+                if(!Regex.IsMatch(card,"/season/"+season+"/episode/"+number+@"(?=[?""/])"))continue;
+
+                string title="";
+                var tm=Regex.Match(card,@"<div\s+class=""episode_title""[\s\S]{0,600}?<h3[^>]*>\s*<a[^>]*>(.*?)</a>\s*</h3>",RegexOptions.IgnoreCase|RegexOptions.Singleline,limit);
+                if(tm.Success)title=WebUtility.HtmlDecode(Regex.Replace(tm.Groups[1].Value,"<[^>]*>","",RegexOptions.None,limit)).Trim();
+
+                string summary="";
+                var om=Regex.Match(card,@"<div\s+class=""overview""[^>]*>\s*<p[^>]*>(.*?)</p>",RegexOptions.IgnoreCase|RegexOptions.Singleline,limit);
+                if(om.Success){
+                    var s=WebUtility.HtmlDecode(Regex.Replace(om.Groups[1].Value,"<[^>]*>","",RegexOptions.None,limit)).Trim();
+                    if(!Regex.IsMatch(s,@"(暂无|没有|尚无|还没有|暂时没有).{0,12}(简介|概述|剧情|概要|概览|介绍|摘要)"))summary=s;
+                }
+
+                int mins=0;
+                var rm=Regex.Match(card,@"<span\s+class=""runtime""[^>]*>([^<]+)</span>",RegexOptions.IgnoreCase,limit);
+                if(rm.Success)mins=ParseRuntimeMinutes(rm.Groups[1].Value);
+
+                string image="";
+                var im=Regex.Match(card,@"https://(?:media|image)\.themoviedb\.org/t/p/[^""'\s]+/([A-Za-z0-9_]+\.jpg)",RegexOptions.IgnoreCase,limit);
+                if(!im.Success)im=Regex.Match(card,@"https://image\.tmdb\.org/t/p/[^""'\s]+/([A-Za-z0-9_]+\.jpg)",RegexOptions.IgnoreCase,limit);
+                if(im.Success)image="https://image.tmdb.org/t/p/w780/"+im.Groups[1].Value;
+
+                int synthId=unchecked(Math.Abs(seriesId*100000+season*1000+number));
+                if(synthId<=0)synthId=season*1000+number;
+                list.Add(new EpisodeInfo{
+                    Id=synthId,Season=season,Number=number,Minutes=mins,
+                    Title=string.IsNullOrWhiteSpace(title)?("第 "+number+" 集"):title,
+                    Summary=summary,Image=image
+                });
+            }
+            return list.GroupBy(e=>e.Key).Select(g=>g.First()).ToList();
+        }
         static async Task<string> SeriesId(AppStore db,MediaItem item,CancellationToken token){
             var meta=item.Meta;
             var names=Wordmarks.Titles(meta.OriginalTitle,meta.Title,"tv");
             int year=meta.Year??item.Year??0;
+            int sn=MetadataService.ExtractSeasonNumberFromTitle(meta.Title);
+            if(sn<=0)sn=MetadataService.ExtractSeasonNumberFromTitle(meta.OriginalTitle);
+            if(sn>=2 && year>1950+sn) year=year-(sn-1);
             string key="tmdb_"+AppStore.Sha1Short("tv|"+year+"|"+string.Join("|",names),32);
             string saved=db.GetPrefStr(key,"");
             if(Regex.IsMatch(saved??"",@"^[1-9]\d{0,9}$"))return saved;
-            foreach(var name in names){
-                var html=await Text("https://www.themoviedb.org/search/tv?query="+Uri.EscapeDataString(name),token);
-                var id=ArtworkLookup.Find(html,"tv",names,year,delegate{});
-                if(id!=null)return id;
+            bool preferZh=Wordmarks.IsChineseOrigin(item);
+            var langs=preferZh?new[]{"&language=zh-CN",""}:new[]{"","&language=zh-CN"};
+            foreach(var lang in langs){
+                foreach(var name in names){
+                    var html=await Text("https://www.themoviedb.org/search/tv?query="+Uri.EscapeDataString(name)+lang,token);
+                    var id=ArtworkLookup.Find(html,"tv",names,year,delegate{});
+                    if(id!=null){db.SavePref(key,id);return id;}
+                }
             }
             return null;
         }

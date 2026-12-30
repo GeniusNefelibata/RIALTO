@@ -262,7 +262,8 @@ namespace Rialto
             var handler = new HttpClientHandler
             {
                 AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
-                UseCookies = false
+                UseCookies = false,
+                UseProxy = false
             };
             _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(30) };
         }

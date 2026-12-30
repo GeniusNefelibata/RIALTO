@@ -22,6 +22,9 @@ namespace Rialto
         private double _miniDragSeekTime;
         private bool _syncingMiniVol;
         private DispatcherTimer _miniLeaveTimer;
+        private Border _miniFeedbackPill;
+        private StackPanel _miniFeedbackContent;
+        private DispatcherTimer _miniFeedbackTimer;
 
         private Grid _miniHudRoot;
         private Border _miniFrameBorder;
@@ -32,9 +35,11 @@ namespace Rialto
         private Button _miniRestoreBtn;
         private Button _miniCloseBtn;
 
-        private Border _miniCenterPill;
+        private StackPanel _miniTransportRow;
         private Button _miniPrevBtn;
+        private Button _miniRwBtn;
         private Button _miniPlayBtn;
+        private Button _miniFfBtn;
         private Button _miniNextBtn;
 
         private Border _miniBottomBar;
@@ -131,70 +136,14 @@ namespace Rialto
             _miniTopBar.Child = topGrid;
             _miniHudRoot.Children.Add(_miniTopBar);
 
-            /* ---------------- MINI CENTER PILL ---------------- */
-            _miniCenterPill = new Border
-            {
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-                CornerRadius = new CornerRadius(24),
-                Background = new SolidColorBrush(Color.FromArgb(196, 13, 19, 29)),
-                BorderBrush = Liquid.Rim,
-                BorderThickness = new Thickness(1),
-                Padding = new Thickness(8, 5, 8, 5)
-            };
-            var centerRow = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-
-            _miniPrevBtn = MakeMiniIconBtn("skipPrev", 28, 14, CinemaTheme.TextBrush, "上一集");
-            _miniPrevBtn.Visibility = Visibility.Collapsed;
-            _miniPrevBtn.Margin = new Thickness(0, 0, 2, 0);
-            _miniPrevBtn.Click += delegate { PlayAdjacentEpisode(-1); };
-            centerRow.Children.Add(_miniPrevBtn);
-
-            var miniRw = MakeMiniSeekBtn("-10s", -10);
-            centerRow.Children.Add(miniRw);
-
-            _miniPlayBtn = new Button
-            {
-                Width = 36,
-                Height = 36,
-                Margin = new Thickness(4, 0, 4, 0),
-                Cursor = Cursors.Hand,
-                Template = CinemaTheme.RoundedButtonTemplate(18),
-                Background = Liquid.Gold,
-                BorderThickness = new Thickness(0),
-                Content = CinemaTheme.MakeIcon("pause", 17, CinemaTheme.BgBrush),
-                ToolTip = "播放 / 暂停 (空格)"
-            };
-            _miniPlayBtn.MouseEnter += delegate { _miniPlayBtn.Background = Brushes.White; };
-            _miniPlayBtn.MouseLeave += delegate { _miniPlayBtn.Background = Liquid.Gold; };
-            Liquid.Press(_miniPlayBtn);
-            _miniPlayBtn.Click += delegate { TogglePlayPauseWithFeedback(); };
-            centerRow.Children.Add(_miniPlayBtn);
-
-            var miniFf = MakeMiniSeekBtn("+10s", 10);
-            centerRow.Children.Add(miniFf);
-
-            _miniNextBtn = MakeMiniIconBtn("skipNext", 28, 14, CinemaTheme.TextBrush, "下一集");
-            _miniNextBtn.Visibility = Visibility.Collapsed;
-            _miniNextBtn.Margin = new Thickness(2, 0, 0, 0);
-            _miniNextBtn.Click += delegate { PlayAdjacentEpisode(1); };
-            centerRow.Children.Add(_miniNextBtn);
-
-            _miniCenterPill.Child = centerRow;
-            _miniHudRoot.Children.Add(_miniCenterPill);
-
             /* ---------------- MINI BOTTOM BAR ---------------- */
             _miniBottomBar = new Border
             {
                 VerticalAlignment = VerticalAlignment.Bottom,
-                Padding = new Thickness(12, 18, 12, 8),
+                Padding = new Thickness(12, 22, 12, 8),
                 Background = new LinearGradientBrush(
                     Color.FromArgb(0, 6, 9, 15),
-                    Color.FromArgb(228, 6, 9, 15),
+                    Color.FromArgb(232, 6, 9, 15),
                     90)
             };
             var botStack = new StackPanel();
@@ -260,9 +209,10 @@ namespace Rialto
             };
             botStack.Children.Add(_miniSeekHitArea);
 
-            var botRow = new Grid { Margin = new Thickness(0, 1, 0, 0) };
+            var botRow = new Grid { Margin = new Thickness(0, 3, 0, 0) };
             botRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             botRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            botRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
             _miniTimeText = new TextBlock
             {
@@ -270,15 +220,63 @@ namespace Rialto
                 FontSize = 11,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = CinemaTheme.TextBrush,
+                HorizontalAlignment = HorizontalAlignment.Left,
                 VerticalAlignment = VerticalAlignment.Center,
                 IsHitTestVisible = false
             };
             Grid.SetColumn(_miniTimeText, 0);
             botRow.Children.Add(_miniTimeText);
 
+            _miniTransportRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            _miniPrevBtn = MakeMiniIconBtn("skipPrev", 26, 13, CinemaTheme.TextBrush, "上一集");
+            _miniPrevBtn.Visibility = Visibility.Collapsed;
+            _miniPrevBtn.Margin = new Thickness(0, 0, 2, 0);
+            _miniPrevBtn.Click += delegate { PlayAdjacentEpisode(-1); };
+            _miniTransportRow.Children.Add(_miniPrevBtn);
+
+            _miniRwBtn = MakeMiniSeekBtn("-10s", -10);
+            _miniTransportRow.Children.Add(_miniRwBtn);
+
+            _miniPlayBtn = new Button
+            {
+                Width = 30,
+                Height = 30,
+                Margin = new Thickness(4, 0, 4, 0),
+                Cursor = Cursors.Hand,
+                Template = CinemaTheme.RoundedButtonTemplate(15),
+                Background = Liquid.Gold,
+                BorderThickness = new Thickness(0),
+                Content = CinemaTheme.MakeIcon("pause", 14, CinemaTheme.BgBrush),
+                ToolTip = "播放 / 暂停 (空格)"
+            };
+            _miniPlayBtn.MouseEnter += delegate { _miniPlayBtn.Background = Brushes.White; };
+            _miniPlayBtn.MouseLeave += delegate { _miniPlayBtn.Background = Liquid.Gold; };
+            Liquid.Press(_miniPlayBtn);
+            _miniPlayBtn.Click += delegate { TogglePlayPauseWithFeedback(); };
+            _miniTransportRow.Children.Add(_miniPlayBtn);
+
+            _miniFfBtn = MakeMiniSeekBtn("+10s", 10);
+            _miniTransportRow.Children.Add(_miniFfBtn);
+
+            _miniNextBtn = MakeMiniIconBtn("skipNext", 26, 13, CinemaTheme.TextBrush, "下一集");
+            _miniNextBtn.Visibility = Visibility.Collapsed;
+            _miniNextBtn.Margin = new Thickness(2, 0, 0, 0);
+            _miniNextBtn.Click += delegate { PlayAdjacentEpisode(1); };
+            _miniTransportRow.Children.Add(_miniNextBtn);
+
+            Grid.SetColumn(_miniTransportRow, 1);
+            botRow.Children.Add(_miniTransportRow);
+
             _miniVolRow = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Right,
                 VerticalAlignment = VerticalAlignment.Center
             };
             _miniMuteBtn = MakeMiniIconBtn("volume", 24, 14, CinemaTheme.TextBrush, "静音 (M)");
@@ -296,7 +294,7 @@ namespace Rialto
                 Minimum = 0,
                 Maximum = 100,
                 Value = _volume,
-                Width = 66,
+                Width = 58,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(3, 0, 0, 0),
                 IsMoveToPointEnabled = true,
@@ -311,7 +309,7 @@ namespace Rialto
             };
             _miniVolRow.Children.Add(_miniVolSlider);
 
-            Grid.SetColumn(_miniVolRow, 1);
+            Grid.SetColumn(_miniVolRow, 2);
             botRow.Children.Add(_miniVolRow);
             botStack.Children.Add(botRow);
 
@@ -319,6 +317,36 @@ namespace Rialto
             _miniHudRoot.Children.Add(_miniBottomBar);
 
             _root.Children.Add(_miniHudRoot);
+            _root.SizeChanged += delegate { if (_isMiniMode) UpdateMiniResponsiveLayout(); };
+
+            _miniFeedbackPill = new Border
+            {
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 38, 0, 0),
+                Height = 28,
+                CornerRadius = new CornerRadius(14),
+                Background = new SolidColorBrush(Color.FromArgb(228, 13, 19, 29)),
+                BorderBrush = Liquid.Rim,
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(11, 0, 12, 0),
+                Opacity = 0,
+                IsHitTestVisible = false
+            };
+            _miniFeedbackContent = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            _miniFeedbackPill.Child = _miniFeedbackContent;
+            _root.Children.Add(_miniFeedbackPill);
+
+            _miniFeedbackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(950) };
+            _miniFeedbackTimer.Tick += delegate
+            {
+                _miniFeedbackTimer.Stop();
+                _miniFeedbackPill.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.0, TimeSpan.FromMilliseconds(180)) { EasingFunction = _easeIn });
+            };
 
             _miniLeaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(360) };
             _miniLeaveTimer.Tick += delegate
@@ -357,21 +385,21 @@ namespace Rialto
             var txt = new TextBlock
             {
                 Text = label,
-                FontSize = 11,
+                FontSize = 10.5,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = CinemaTheme.MutedBrush
             };
             var btn = new Button
             {
                 Content = txt,
-                Height = 26,
-                Padding = new Thickness(6, 0, 6, 0),
+                Height = 24,
+                Padding = new Thickness(5, 0, 5, 0),
                 Margin = new Thickness(1, 0, 1, 0),
                 Background = Brushes.Transparent,
                 BorderThickness = new Thickness(0),
                 Cursor = Cursors.Hand,
                 ToolTip = deltaSec < 0 ? "快退 10 秒 (←)" : "快进 10 秒 (→)",
-                Template = CinemaTheme.RoundedButtonTemplate(13)
+                Template = CinemaTheme.RoundedButtonTemplate(12)
             };
             btn.MouseEnter += delegate
             {
@@ -389,6 +417,7 @@ namespace Rialto
 
         public void SetMiniMode(bool enabled, MiniPlayerWindow miniHost)
         {
+            CancelPendingSurfaceGestures();
             _isMiniMode = enabled;
             _miniHost = enabled ? miniHost : null;
             _miniPointerDown = false;
@@ -396,6 +425,7 @@ namespace Rialto
             _miniDraggingSeek = false;
             _miniAspectApplied = false;
             _miniLeaveTimer.Stop();
+            UpdateSideSeekHudLayout(enabled);
 
             if (enabled)
             {
@@ -411,13 +441,19 @@ namespace Rialto
                 _miniHudRoot.Visibility = Visibility.Visible;
 
                 _volHud.Margin = new Thickness(0, 38, 0, 0);
-                _toastPill.Margin = new Thickness(10, 0, 0, 56);
+                _toastPill.Margin = new Thickness(10, 0, 0, 62);
+                _loadingOverlay.VerticalAlignment = VerticalAlignment.Center;
+                _loadingOverlay.Margin = new Thickness(0);
+                _loadingOverlay.Padding = new Thickness(12, 6, 14, 6);
+                _centerBadge.BeginAnimation(UIElement.OpacityProperty, null);
+                _centerBadge.Opacity = 0;
                 _errorOverlay.Padding = new Thickness(16, 14, 16, 14);
 
                 SyncMiniMetadata();
                 SyncMiniPlayIcon(_lastPausedState == true);
                 SyncMiniVolumeControls();
                 UpdateMiniPinVisual();
+                UpdateMiniResponsiveLayout();
                 SyncMiniTimeline(_lastTimePos, _mpv.IsReady ? _mpv.GetCacheEnd() : 0);
 
                 _uiVisible = false;
@@ -436,6 +472,12 @@ namespace Rialto
 
                 _volHud.Margin = new Thickness(0, 76, 0, 0);
                 _toastPill.Margin = new Thickness(34, 0, 0, 159);
+                _loadingOverlay.VerticalAlignment = VerticalAlignment.Center;
+                _loadingOverlay.Margin = new Thickness(0);
+                _loadingOverlay.Padding = new Thickness(18, 10, 20, 10);
+                _miniFeedbackTimer.Stop();
+                _miniFeedbackPill.BeginAnimation(UIElement.OpacityProperty, null);
+                _miniFeedbackPill.Opacity = 0;
                 _errorOverlay.Padding = new Thickness(28, 24, 28, 24);
                 Cursor = Cursors.Arrow;
 
@@ -474,7 +516,17 @@ namespace Rialto
         private void SyncMiniPlayIcon(bool paused)
         {
             if (_miniPlayBtn == null) return;
-            _miniPlayBtn.Content = CinemaTheme.MakeIcon(paused ? "play" : "pause", 17, CinemaTheme.BgBrush);
+            _miniPlayBtn.Content = CinemaTheme.MakeIcon(paused ? "play" : "pause", 14, CinemaTheme.BgBrush);
+        }
+
+        private void UpdateMiniResponsiveLayout()
+        {
+            if (_miniRwBtn == null || _miniFfBtn == null || _miniVolSlider == null) return;
+            double w = _root.ActualWidth > 0 ? _root.ActualWidth : Width;
+            bool showSeekSteps = w >= 400;
+            _miniRwBtn.Visibility = showSeekSteps ? Visibility.Visible : Visibility.Collapsed;
+            _miniFfBtn.Visibility = showSeekSteps ? Visibility.Visible : Visibility.Collapsed;
+            _miniVolSlider.Width = w < 380 ? 46 : 58;
         }
 
         private void SyncMiniVolumeControls()
@@ -502,7 +554,8 @@ namespace Rialto
         {
             if (!_isMiniMode || _miniTimeText == null) return;
             double displayPos = _miniDraggingSeek ? _miniDragSeekTime : pos;
-            bool compact = _root.ActualWidth > 0 && _root.ActualWidth < 395;
+            double w = _root.ActualWidth > 0 ? _root.ActualWidth : Width;
+            bool compact = w > 0 && w < 445;
             _miniTimeText.Text = compact ? FmtTime(displayPos) : (FmtTime(displayPos) + " / " + FmtTime(_lastDuration));
             double trackW = _miniSeekHitArea.ActualWidth;
             if (trackW > 0 && _lastDuration > 0)
@@ -556,7 +609,7 @@ namespace Rialto
         private bool IsOverMiniInteractiveControl()
         {
             return (_miniTopActions != null && _miniTopActions.IsMouseOver)
-                || (_miniCenterPill != null && _miniCenterPill.IsMouseOver)
+                || (_miniTransportRow != null && _miniTransportRow.IsMouseOver)
                 || (_miniSeekHitArea != null && _miniSeekHitArea.IsMouseOver)
                 || (_miniVolRow != null && _miniVolRow.IsMouseOver)
                 || (nextPanel != null && nextPanel.IsMouseOver)
@@ -599,6 +652,7 @@ namespace Rialto
                 {
                     _miniPointerDown = false;
                     _miniDragged = true;
+                    CancelPendingSurfaceGestures();
                     if (_root.IsMouseCaptured) _root.ReleaseMouseCapture();
                     _miniHost.BeginNativeMove();
                     return;
@@ -627,6 +681,7 @@ namespace Rialto
                 e.Handled = true;
                 _miniPointerDown = false;
                 _miniDragged = false;
+                CancelPendingSurfaceGestures();
                 _miniHost.BeginNativeResize(ht);
                 return;
             }
@@ -634,6 +689,7 @@ namespace Rialto
             _miniDownPos = p;
             _miniPointerDown = true;
             _miniDragged = false;
+            NotifySurfacePointerDown(p);
             _root.CaptureMouse();
             e.Handled = true;
         }
@@ -653,18 +709,7 @@ namespace Rialto
                 return;
             }
 
-            var now = DateTime.UtcNow;
-            if ((now - _lastClickAt).TotalMilliseconds < 320)
-            {
-                _lastClickAt = DateTime.MinValue;
-                _mpv.TogglePause();
-                _centerBadge.BeginAnimation(UIElement.OpacityProperty, null);
-                _centerBadge.Opacity = 0;
-                if (_onToggleMiniMode != null) _onToggleMiniMode();
-                return;
-            }
-            _lastClickAt = now;
-            TogglePlayPauseWithFeedback();
+            HandleSurfaceClick(e.GetPosition(_root));
         }
 
         private void OnMiniRootMouseLeave()
@@ -677,11 +722,36 @@ namespace Rialto
 
         private bool IsMiniControlHovered()
         {
-            return (_miniCenterPill != null && _miniCenterPill.IsMouseOver)
-                || (_miniTopActions != null && _miniTopActions.IsMouseOver)
+            return (_miniTopActions != null && _miniTopActions.IsMouseOver)
                 || (_miniBottomBar != null && _miniBottomBar.IsMouseOver)
                 || (_miniVolSlider != null && _miniVolSlider.IsMouseCaptureWithin)
                 || _miniDraggingSeek;
+        }
+
+        private void ShowMiniFeedback(string iconName, string label)
+        {
+            if (_miniFeedbackPill == null) return;
+            // When the center play/pause pill is already visible, the gold play/pause button
+            // switches icon directly in place, so skip redundant play/pause toast clutter.
+            if (_miniUiVisible && (label == "已暂停" || label == "继续播放")) return;
+
+            _miniFeedbackContent.Children.Clear();
+            _miniFeedbackContent.Children.Add(CinemaTheme.MakeIcon(iconName, 13, CinemaTheme.Accent2Brush));
+            if (!string.IsNullOrEmpty(label))
+            {
+                _miniFeedbackContent.Children.Add(new TextBlock
+                {
+                    Text = label,
+                    FontSize = 12,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = CinemaTheme.TextBrush,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(6, 0, 0, 0)
+                });
+            }
+            _miniFeedbackPill.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.98, TimeSpan.FromMilliseconds(110)) { EasingFunction = _easeOut });
+            _miniFeedbackTimer.Stop();
+            _miniFeedbackTimer.Start();
         }
 
         private void SetMiniHudVisible(bool visible)

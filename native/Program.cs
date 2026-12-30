@@ -40,6 +40,9 @@ namespace Rialto
             // Enable modern TLS 1.2 + optional TLS 1.3 separately so older Windows builds never fail atomically
             try { ServicePointManager.DefaultConnectionLimit = 64; } catch { }
             try { ServicePointManager.UseNagleAlgorithm = false; } catch { }
+            try { ServicePointManager.MaxServicePointIdleTime = 30000; } catch { }
+            try { ServicePointManager.EnableDnsRoundRobin = true; } catch { }
+            try { ServicePointManager.DnsRefreshTimeout = 30000; } catch { }
             try { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12; } catch { }
             try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)12288; } catch { }
 

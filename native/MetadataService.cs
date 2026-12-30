@@ -63,8 +63,12 @@ namespace Rialto
             string s = StripSeasonSuffix(rawTitle ?? "").Trim();
             if (!MediaParser.HasCjk(s)) return false;
 
-            // Detect uppercase anti-censorship mask letters mixed into CJK title (e.g. 是A首A, 是II相, 大BB朝1566, 奥G赛)
-            var tokens = Regex.Matches(s, @"[\u4e00-\u9fa5\d]+|[A-Z]{1,3}");
+            // First restore known emojis & split-char radicals; turn any remaining unmapped emojis/radicals into '？' wildcards.
+            string pre = TitleDeobfuscator.Deobfuscate(s, Regex.IsMatch(s, @"王\s*[丨丶、\|｜]") && TitleDeobfuscator.HasEmojiOrRadical(s), true);
+
+            // Detect uppercase masks (是A首A, 大BB朝1566), inline lowercase/mixed pinyin masks (玉茗cha骨, 庆yu年, 长相si),
+            // or unmapped emoji/radical wildcards ('？') mixed into a CJK title.
+            var tokens = Regex.Matches(pre, @"[\u4e00-\u9fa5\d]+|[A-Za-z]{1,6}|\uFF1F+");
             if (tokens.Count < 2) return false;
 
             var sbQuery = new StringBuilder();
@@ -75,15 +79,37 @@ namespace Rialto
             for (int i = 0; i < tokens.Count; i++)
             {
                 string tok = tokens[i].Value;
+                bool isWildcardSentinel = tok[0] == '\uFF1F';
                 bool isUpperLetters = tok.All(delegate(char ch) { return ch >= 'A' && ch <= 'Z'; });
+                bool isLowerPinyin = tok.All(delegate(char ch) { return ch >= 'a' && ch <= 'z'; });
                 bool isTrailing = (i == tokens.Count - 1);
                 bool prevIsCjk = i > 0 && MediaParser.HasCjk(tokens[i - 1].Value);
                 bool nextIsCjk = i + 1 < tokens.Count && MediaParser.HasCjk(tokens[i + 1].Value);
+                // Adjacent without space check for trailing lowercase pinyin (e.g. "长相si", "大明风hua" vs "黑镜 black")
+                bool gluedToPrev = i > 0 && (tokens[i - 1].Index + tokens[i - 1].Length == tokens[i].Index);
+                bool gluedToNext = i + 1 < tokens.Count && (tokens[i].Index + tokens[i].Length == tokens[i + 1].Index);
 
-                if (isUpperLetters && (prevIsCjk || nextIsCjk) && !(isTrailing && LegitTrailingAcronyms.Contains(tok)))
+                bool isMask = false;
+                int maxSpan = 2;
+                if (isWildcardSentinel)
+                {
+                    isMask = true;
+                    maxSpan = Math.Min(4, tok.Length + 1);
+                }
+                else if (isUpperLetters && tok.Length <= 3 && (prevIsCjk || nextIsCjk) && !(isTrailing && LegitTrailingAcronyms.Contains(tok)))
+                {
+                    isMask = true;
+                    maxSpan = Math.Min(4, tok.Length + 2);
+                }
+                else if (isLowerPinyin && ((prevIsCjk && nextIsCjk) || (prevIsCjk && gluedToPrev && isTrailing) || (nextIsCjk && gluedToNext && i == 0)))
+                {
+                    isMask = true;
+                    maxSpan = 2;
+                }
+
+                if (isMask)
                 {
                     maskCount++;
-                    int maxSpan = Math.Min(4, tok.Length + 2);
                     sbRegex.Append(".{0,").Append(maxSpan).Append("}");
                 }
                 else
@@ -108,9 +134,15 @@ namespace Rialto
 
         public static bool MatchesWildcardMask(string maskedLocalTitle, string candTitle)
         {
+            int anchorCount;
+            return MatchesWildcardMask(maskedLocalTitle, candTitle, out anchorCount);
+        }
+
+        public static bool MatchesWildcardMask(string maskedLocalTitle, string candTitle, out int anchorCount)
+        {
             string dq;
             Regex re;
-            int anchorCount;
+            anchorCount = 0;
             if (!TryExtractMaskedCjk(maskedLocalTitle, out dq, out re, out anchorCount)) return false;
             string normCand = MediaParser.NormalizeKey(StripSeasonSuffix(candTitle ?? ""));
             if (normCand.Length < anchorCount + 1) return false;
@@ -132,9 +164,21 @@ namespace Rialto
             string baseQ = (rawTitle ?? "").Trim();
             string clean = Regex.Replace(baseQ, @"\[[^\]]*\]|【[^】]*】|「[^」]*」|『[^』]*』|\([^)]*\)|（[^）]*）", " ");
             clean = Regex.Replace(clean, @"(限定版|加长版|导演剪辑版|未删减版?|重映版|修复版|珍藏版|国英双语|国粤双语|中英双字|特效字幕)", " ", RegexOptions.IgnoreCase);
-            clean = MediaParser.CollapseSpacedCjk(Regex.Replace(clean, @"\s{2,}", " ").Trim());
+            clean = Regex.Replace(clean, @"\s{2,}", " ").Trim();
 
-            // If masked CJK title (e.g. 是A首A -> 是首), search de-masked variant FIRST!
+            // Emit de-obfuscated variants first (handles emojis like 🍵->茶, split chars like 艹名->茗, 王丨->玉/王)
+            foreach (var dv in TitleDeobfuscator.GetDeobfuscatedVariants(clean))
+            {
+                string dm;
+                Regex mr;
+                int mac;
+                if (TryExtractMaskedCjk(dv, out dm, out mr, out mac)) add(dm);
+                if (!TitleDeobfuscator.HasEmojiOrRadical(dv)) add(dv);
+            }
+
+            clean = MediaParser.CollapseSpacedCjk(clean);
+
+            // If masked CJK title (e.g. 是A首A -> 是首, 玉艹名cha骨 -> 玉茗骨), search de-masked variant FIRST!
             string demasked;
             Regex maskRe;
             int ac;
@@ -1640,12 +1684,18 @@ namespace Rialto
             }
 
             double sim = TitleSimilarity(local, item.AltTitle, meta.Title, meta.OriginalTitle);
+            foreach (var dv in TitleDeobfuscator.GetDeobfuscatedVariants(local))
+            {
+                double dsim = TitleSimilarity(dv, item.AltTitle, meta.Title, meta.OriginalTitle);
+                if (dsim > sim) sim = dsim;
+            }
             if (sim < 0.42)
             {
-                // Allow verified masked Quark titles (e.g. 是A首A / 是II相 -> 是，首相) when year aligns tightly
-                bool maskOk = MatchesWildcardMask(local, meta.Title)
-                    && item.Year.HasValue && meta.Year.HasValue
-                    && Math.Abs(item.Year.Value - meta.Year.Value) <= 2;
+                // Allow verified masked Quark titles (e.g. 是A首A / 玉艹名cha骨 -> 玉茗茶骨)
+                int maskAnchors;
+                bool yearOk = !item.Year.HasValue || !meta.Year.HasValue || Math.Abs(item.Year.Value - meta.Year.Value) <= 2;
+                bool maskOk = MatchesWildcardMask(local, meta.Title, out maskAnchors)
+                    && ((maskAnchors >= 3 && yearOk) || (item.Year.HasValue && meta.Year.HasValue && Math.Abs(item.Year.Value - meta.Year.Value) <= 2));
                 if (!maskOk) return false;
                 sim = 0.84;
             }
@@ -1660,14 +1710,23 @@ namespace Rialto
         {
             string local = !string.IsNullOrWhiteSpace(item.RawTitle) ? item.RawTitle : item.Title;
             double sim = TitleSimilarity(local, item.AltTitle, c.Title, c.OriginalTitle);
+            foreach (var dv in TitleDeobfuscator.GetDeobfuscatedVariants(local))
+            {
+                double dsim = TitleSimilarity(dv, item.AltTitle, c.Title, c.OriginalTitle);
+                if (dsim > sim) sim = dsim;
+            }
 
-            // Anchored wildcard mask match for Quark obfuscated titles (e.g. 是A首A (1987) -> 是，首相 第二季 (1987))
-            if (sim < 0.80 && MatchesWildcardMask(local, c.Title))
+            // Anchored wildcard mask match for Quark obfuscated titles
+            // (e.g. 是A首A (1987) -> 是，首相 (1987), 玉艹名cha骨 -> 玉茗茶骨)
+            int maskAnchors;
+            if (sim < 0.80 && MatchesWildcardMask(local, c.Title, out maskAnchors))
             {
                 bool wantTv = item.Kind == "tv";
-                if (c.IsTv == wantTv && item.Year.HasValue && c.Year.HasValue && Math.Abs(item.Year.Value - c.Year.Value) <= 1)
+                bool yearClose = item.Year.HasValue && c.Year.HasValue && Math.Abs(item.Year.Value - c.Year.Value) <= 1;
+                bool strongNoYear = maskAnchors >= 3 && (!item.Year.HasValue || !c.Year.HasValue || Math.Abs(item.Year.Value - c.Year.Value) <= 2);
+                if (c.IsTv == wantTv && (yearClose || strongNoYear))
                 {
-                    sim = Math.Max(sim, 0.84);
+                    sim = Math.Max(sim, 0.85);
                 }
             }
 

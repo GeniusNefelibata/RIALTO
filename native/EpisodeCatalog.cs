@@ -182,13 +182,39 @@ namespace Rialto
             var missing=new HashSet<string>(wanted);
             missing.ExceptWith(rows.Select(e=>e.Key));
             if(missing.Count>0){
-                var hits=Json().Deserialize<Match[]>(await Text("https://api.tvmaze.com/search/shows?q="+Uri.EscapeDataString(name),token));
-                var shows=hits.Select(m=>m.show).Where(s=>s!=null&&string.Equals(s.name,name,StringComparison.OrdinalIgnoreCase)&&
-                    (s.premiered??"").StartsWith(year+"-")).ToArray();
-                if(shows.Length!=1)return false;
-                int id=shows[0].id;
-                var fresh=Parse(await Text("https://api.tvmaze.com/shows/"+id+"/episodes?specials=1",token),id);
-                foreach(var e in fresh.Where(x=>missing.Contains(x.Key)))rows.Add(e);
+                bool gotFresh=false;
+                if(!Wordmarks.IsChineseOrigin(item)){
+                    try{
+                        var hits=Json().Deserialize<Match[]>(await Text("https://api.tvmaze.com/search/shows?q="+Uri.EscapeDataString(name),token));
+                        var shows=hits.Select(m=>m.show).Where(s=>s!=null&&string.Equals(s.name,name,StringComparison.OrdinalIgnoreCase)&&
+                            (s.premiered??"").StartsWith(year+"-")).ToArray();
+                        if(shows.Length==1){
+                            int id=shows[0].id;
+                            var fresh=Parse(await Text("https://api.tvmaze.com/shows/"+id+"/episodes?specials=1",token),id);
+                            foreach(var e in fresh.Where(x=>missing.Contains(x.Key)))rows.Add(e);
+                            gotFresh=fresh.Count>0;
+                        }
+                    }catch(Exception ex){token.ThrowIfCancellationRequested();db.Log("TVmaze "+ex.GetType().Name);}
+                }
+                if(!gotFresh){
+                    string tmdbId=null;
+                    try{tmdbId=await SeriesId(db,item,token);}
+                    catch(Exception ex){token.ThrowIfCancellationRequested();db.Log("TMDB series "+ex.GetType().Name);}
+                    int sid;
+                    if(!string.IsNullOrEmpty(tmdbId) && int.TryParse(tmdbId,out sid) && sid>0){
+                        var seasons=missing.Select(k=>{int s;return int.TryParse(k.Split('-')[0],out s)?s:1;}).Distinct().OrderBy(s=>s).ToList();
+                        foreach(int s in seasons){
+                            token.ThrowIfCancellationRequested();
+                            try{
+                                await Task.Delay(350,token);
+                                string html=await Text("https://www.themoviedb.org/tv/"+tmdbId+"/season/"+s+"?language=zh-CN",token);
+                                var fresh=ParseTmdbSeason(html,s,sid);
+                                foreach(var e in fresh.Where(x=>missing.Contains(x.Key))){rows.Add(e);gotFresh=true;}
+                            }catch(Exception ex){token.ThrowIfCancellationRequested();db.Log("TMDB season "+s+" "+ex.GetType().Name);}
+                        }
+                    }
+                }
+                if(!gotFresh)return false;
                 Save(folder,rows);
                 Notify(folder);
             }
@@ -196,22 +222,32 @@ namespace Rialto
             bool complete=wanted.All(key=>rows.Any(e=>e.Key==key));
             foreach(var season in rows.Where(e=>wanted.Contains(e.Key)).GroupBy(e=>e.Season)){
                 bool dirty=false;
+                int batchCount=0;
                 foreach(var e in season){
                     token.ThrowIfCancellationRequested();
                     if(e.Width>0&&File.Exists(PhotoPath(folder,e)))continue;
-                    if(!Regex.IsMatch(e.Image??"", @"^https://static\.tvmaze\.com/uploads/images/original_untouched/\d+/\d+\.jpg$"))continue;
-                    await Task.Delay(300,token);
+                    bool isTmdb=Regex.IsMatch(e.Image??"", @"^https://image\.tmdb\.org/t/p/(?:w780|original)/[A-Za-z0-9_]+\.jpg$");
+                    bool okUrl=isTmdb || Regex.IsMatch(e.Image??"", @"^https://static\.tvmaze\.com/uploads/images/original_untouched/\d+/\d+\.jpg$");
+                    if(!okUrl)continue;
+                    await Task.Delay(isTmdb?140:260,token);
                     try{
                         var bytes=await Get(e.Image,token);
                         token.ThrowIfCancellationRequested();
                         if(!Inspect(e,bytes)){complete=false;continue;}
                         Publish(PhotoPath(folder,e),bytes);
                         dirty=true;
+                        batchCount++;
+                        if(batchCount>=5){
+                            Save(folder,rows);
+                            Notify(folder);
+                            dirty=false;
+                            batchCount=0;
+                        }
                     }catch(HttpRequestException){complete=false;}
                 }
                 if(dirty){
                     Save(folder,rows);
-                    var changed=Changed;if(changed!=null)changed(folder);
+                    Notify(folder);
                 }
             }
             return complete;

@@ -40,6 +40,7 @@ namespace Rialto
 
         private readonly AppStore _store;
         private readonly HttpClient _http;
+        private readonly HttpClient _freshHttp;
         private readonly HttpClient _noRedirectHttp;
         private readonly ThreadLocal<JavaScriptSerializer> _jsonTls = new ThreadLocal<JavaScriptSerializer>(delegate { return new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024 }; });
         private JavaScriptSerializer _json { get { return _jsonTls.Value; } }
@@ -59,17 +60,28 @@ namespace Rialto
             {
                 AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
                 UseCookies = false,
-                AllowAutoRedirect = true
+                AllowAutoRedirect = true,
+                UseProxy = false
             };
             try { ServicePointManager.DefaultConnectionLimit = 64; } catch { }
             try { ServicePointManager.UseNagleAlgorithm = false; } catch { }
             _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(30) };
 
+            var freshHandler = new HttpClientHandler
+            {
+                AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+                UseCookies = false,
+                AllowAutoRedirect = true,
+                UseProxy = false
+            };
+            _freshHttp = new HttpClient(freshHandler) { Timeout = TimeSpan.FromSeconds(20) };
+
             var noRedir = new HttpClientHandler
             {
                 AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
                 UseCookies = false,
-                AllowAutoRedirect = false
+                AllowAutoRedirect = false,
+                UseProxy = false
             };
             _noRedirectHttp = new HttpClient(noRedir) { Timeout = TimeSpan.FromSeconds(20) };
 
@@ -185,13 +197,29 @@ namespace Rialto
             }
         }
 
+        private static bool HasActiveSystemProxyFor(string url)
+        {
+            try
+            {
+                var uri = new Uri(url);
+                var proxy = WebRequest.GetSystemWebProxy();
+                if (proxy == null || proxy.IsBypassed(uri)) return false;
+                var pUri = proxy.GetProxy(uri);
+                return pUri != null && !string.Equals(pUri.AbsoluteUri, uri.AbsoluteUri, StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+
         private async Task<Dictionary<string, object>> RequestJsonAsync(
             string url,
             HttpMethod method,
             Dictionary<string, string> query = null,
             object bodyObj = null,
             CancellationToken ct = default(CancellationToken),
-            string userAgentOverride = null)
+            string userAgentOverride = null,
+            int timeoutMs = 0,
+            bool freshConnection = false,
+            bool useSystemProxy = false)
         {
             var q = new Dictionary<string, string>
             {
@@ -214,6 +242,7 @@ namespace Rialto
                 req.Headers.TryAddWithoutValidation("Referer", "https://pan.quark.cn/");
                 req.Headers.TryAddWithoutValidation("Origin", "https://pan.quark.cn");
                 req.Headers.TryAddWithoutValidation("User-Agent", string.IsNullOrEmpty(userAgentOverride) ? WEB_UA : userAgentOverride);
+                if (freshConnection) req.Headers.ConnectionClose = true;
                 int reqAuthGen;
                 string reqCookie;
                 lock (_cookieLock)
@@ -230,55 +259,89 @@ namespace Rialto
                     req.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
                 }
 
-                HttpResponseMessage res;
+                HttpResponseMessage res = null;
+                CancellationTokenSource reqCts = null;
+                HttpClient proxyClient = null;
                 try
                 {
-                    res = await _http.SendAsync(req, ct).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    if (ct.IsCancellationRequested) throw;
-                    throw new Exception("网络请求超时，请检查网络连接");
-                }
-                catch (Exception ex)
-                {
-                    throw new Exception("网络请求失败：" + ex.Message, ex);
-                }
-
-                using (res)
-                {
-                    CaptureSetCookies(res, reqAuthGen);
-                    string text = await res.Content.ReadAsStringAsync().ConfigureAwait(false);
-                    if ((int)res.StatusCode == 401)
-                    {
-                        throw new QuarkAuthException("登录已失效，请重新扫码登录");
-                    }
-                    Dictionary<string, object> json = null;
                     try
                     {
-                        if (!string.IsNullOrWhiteSpace(text))
-                            json = _json.DeserializeObject(text) as Dictionary<string, object>;
+                        CancellationToken sendToken = ct;
+                        if (timeoutMs > 0)
+                        {
+                            reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                            reqCts.CancelAfter(timeoutMs);
+                            sendToken = reqCts.Token;
+                        }
+                        HttpClient client = freshConnection ? _freshHttp : _http;
+                        if (useSystemProxy)
+                        {
+                            var ph = new HttpClientHandler
+                            {
+                                AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+                                UseCookies = false,
+                                AllowAutoRedirect = true,
+                                UseProxy = true,
+                                Proxy = WebRequest.GetSystemWebProxy()
+                            };
+                            proxyClient = new HttpClient(ph) { Timeout = TimeSpan.FromSeconds(15) };
+                            client = proxyClient;
+                        }
+                        res = await client.SendAsync(req, sendToken).ConfigureAwait(false);
                     }
-                    catch
+                    catch (OperationCanceledException)
                     {
-                        throw new Exception("夸克接口返回异常（HTTP " + (int)res.StatusCode + "）");
+                        if (ct.IsCancellationRequested) throw;
+                        throw new TimeoutException("夸克接口请求超时，请检查网络连接");
                     }
-                    if (json == null) json = new Dictionary<string, object>();
+                    catch (Exception ex)
+                    {
+                        throw new Exception("网络请求失败：" + ex.Message, ex);
+                    }
+                    finally
+                    {
+                        if (reqCts != null) { try { reqCts.Dispose(); } catch { } }
+                    }
 
-                    int code = JsonHelper.Int(json, "code", 0);
-                    if ((int)res.StatusCode == 401 || code == 31001 || code == 20002 || code == 31023)
+                    using (res)
                     {
-                        throw new QuarkAuthException(UnescapeHtml(JsonHelper.Str(json, "message", JsonHelper.Str(json, "msg", "登录已失效，请重新扫码登录"))));
-                    }
+                        CaptureSetCookies(res, reqAuthGen);
+                        string text = await res.Content.ReadAsStringAsync().ConfigureAwait(false);
+                        if ((int)res.StatusCode == 401)
+                        {
+                            throw new QuarkAuthException("登录已失效，请重新扫码登录");
+                        }
+                        Dictionary<string, object> json = null;
+                        try
+                        {
+                            if (!string.IsNullOrWhiteSpace(text))
+                                json = _json.DeserializeObject(text) as Dictionary<string, object>;
+                        }
+                        catch
+                        {
+                            throw new Exception("夸克接口返回异常（HTTP " + (int)res.StatusCode + "）");
+                        }
+                        if (json == null) json = new Dictionary<string, object>();
 
-                    bool hasCode = json.ContainsKey("code") && json["code"] != null && json["code"].ToString() != "";
-                    bool successFalse = json.ContainsKey("success") && json["success"] is bool && !(bool)json["success"];
-                    if ((int)res.StatusCode >= 400 || successFalse || (hasCode && code != 0))
-                    {
-                        string msg = UnescapeHtml(JsonHelper.Str(json, "message", JsonHelper.Str(json, "msg", "接口错误 " + code)));
-                        throw new Exception(msg);
+                        int code = JsonHelper.Int(json, "code", 0);
+                        if ((int)res.StatusCode == 401 || code == 31001 || code == 20002 || code == 31023)
+                        {
+                            throw new QuarkAuthException(UnescapeHtml(JsonHelper.Str(json, "message", JsonHelper.Str(json, "msg", "登录已失效，请重新扫码登录"))));
+                        }
+
+                        bool hasCode = json.ContainsKey("code") && json["code"] != null && json["code"].ToString() != "";
+                        bool successFalse = json.ContainsKey("success") && json["success"] is bool && !(bool)json["success"];
+                        if ((int)res.StatusCode >= 400 || successFalse || (hasCode && code != 0))
+                        {
+                            string msg = UnescapeHtml(JsonHelper.Str(json, "message", JsonHelper.Str(json, "msg", "接口错误 " + code)));
+                            throw new Exception(msg);
+                        }
+                        return json;
                     }
-                    return json;
+                }
+                finally
+                {
+                    if (proxyClient != null) { try { proxyClient.Dispose(); } catch { } }
                 }
             }
         }
@@ -360,7 +423,7 @@ namespace Rialto
                     bool retry = false;
                     try
                     {
-                        json = await RequestJsonAsync(PC_API + "/file/sort", HttpMethod.Get, q, null, ct).ConfigureAwait(false);
+                        json = await RequestJsonAsync(PC_API + "/file/sort", HttpMethod.Get, q, null, ct, null, 15000, attempt > 0).ConfigureAwait(false);
                         break;
                     }
                     catch (QuarkAuthException) { throw; }
@@ -444,6 +507,8 @@ namespace Rialto
             var videos = new List<VideoVariant>();
             Dictionary<string, object> data = null;
             QuarkAuthException authErr = null;
+            string rawErr = null;
+            string playErr = null;
 
             var rawTask = Task.Run(async delegate
             {
@@ -452,9 +517,16 @@ namespace Rialto
                     return await GetDownloadUrlAsync(fid, forceRefresh, ct).ConfigureAwait(false);
                 }
                 catch (QuarkAuthException ex) { authErr = ex; return ""; }
-                catch (OperationCanceledException) { if (ct.IsCancellationRequested) throw; return ""; }
+                catch (OperationCanceledException)
+                {
+                    if (ct.IsCancellationRequested) throw;
+                    rawErr = "获取夸克原画直链超时，请检查网络连接";
+                    _store.Log("Quark raw direct URL timeout");
+                    return "";
+                }
                 catch (Exception ex)
                 {
+                    rawErr = ex.Message;
                     _store.Log("Quark raw direct URL unavailable: " + ex.Message);
                     return "";
                 }
@@ -468,12 +540,31 @@ namespace Rialto
                 try
                 {
                     if (wantsRawFirst) await Task.WhenAny(rawTask, Task.Delay(400, ct)).ConfigureAwait(false);
-                    return await RequestJsonAsync(PC_API + "/file/v2/play", HttpMethod.Post, null, body, ct).ConfigureAwait(false);
+                    bool retryFresh = false;
+                    try
+                    {
+                        return await RequestJsonAsync(PC_API + "/file/v2/play", HttpMethod.Post, null, body, ct, null, 10000, false).ConfigureAwait(false);
+                    }
+                    catch (TimeoutException)
+                    {
+                        if (rawTask.IsCompleted && !string.IsNullOrEmpty(rawTask.Result)) return null;
+                        retryFresh = true;
+                    }
+                    if (retryFresh)
+                        return await RequestJsonAsync(PC_API + "/file/v2/play", HttpMethod.Post, null, body, ct, null, 9000, true).ConfigureAwait(false);
+                    return null;
                 }
                 catch (QuarkAuthException ex) { authErr = ex; return null; }
-                catch (OperationCanceledException) { if (ct.IsCancellationRequested) throw; return null; }
+                catch (OperationCanceledException)
+                {
+                    if (ct.IsCancellationRequested) throw;
+                    playErr = "获取夸克视频流超时，请检查网络连接";
+                    _store.Log("Quark /file/v2/play warn (will try raw direct URL): 请求超时");
+                    return null;
+                }
                 catch (Exception ex)
                 {
+                    playErr = ex.Message;
                     _store.Log("Quark /file/v2/play warn (will try raw direct URL): " + ex.Message);
                     return null;
                 }
@@ -507,6 +598,8 @@ namespace Rialto
             if (videos.Count == 0)
             {
                 if (authErr != null) throw authErr;
+                if (!string.IsNullOrEmpty(rawErr)) throw new Exception(rawErr);
+                if (!string.IsNullOrEmpty(playErr)) throw new Exception(playErr);
                 return null;
             }
 
@@ -658,36 +751,42 @@ namespace Rialto
             }
             var body = new Dictionary<string, object> { { "fids", new[] { fid } } };
             // Quark rejects /file/download for large movies with code 23018 ("download file size limit") unless PC Client UA is used!
-            // Fast-timeout retry prevents a single bad edge node from stalling startup for 30s.
+            // Attempt 0: fast pooled direct socket (6s). Attempt 1: fresh TCP connection (9s) to escape half-open sockets after proxy/TUN/Wi-Fi switch.
+            // Attempt 2 (only if direct failed & system proxy is active): live system proxy fallback for corporate networks.
             Dictionary<string, object> json = null;
             Exception lastErr = null;
-            for (int attempt = 0; attempt < 2; attempt++)
+            int maxAttempts = HasActiveSystemProxyFor(PC_API + "/file/download") ? 3 : 2;
+            for (int attempt = 0; attempt < maxAttempts; attempt++)
             {
                 bool retryable = false;
-                using (var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                int timeoutMs = attempt == 0 ? 6000 : (attempt == 1 ? 9000 : 8000);
+                bool fresh = attempt >= 1;
+                bool useProxy = attempt == 2;
+                try
                 {
-                    reqCts.CancelAfter(attempt == 0 ? 5500 : 10000);
-                    try
-                    {
-                        json = await RequestJsonAsync(PC_API + "/file/download", HttpMethod.Post, null, body, reqCts.Token, PC_CLIENT_UA).ConfigureAwait(false);
-                        lastErr = null;
-                        break;
-                    }
-                    catch (QuarkAuthException) { throw; }
-                    catch (OperationCanceledException ex)
-                    {
-                        if (ct.IsCancellationRequested) throw;
-                        lastErr = ex;
-                        retryable = (attempt == 0);
-                    }
-                    catch (Exception ex)
-                    {
-                        lastErr = ex;
-                        retryable = (attempt == 0);
-                    }
+                    json = await RequestJsonAsync(PC_API + "/file/download", HttpMethod.Post, null, body, ct, PC_CLIENT_UA, timeoutMs, fresh, useProxy).ConfigureAwait(false);
+                    lastErr = null;
+                    break;
+                }
+                catch (QuarkAuthException) { throw; }
+                catch (OperationCanceledException)
+                {
+                    if (ct.IsCancellationRequested) throw;
+                    lastErr = new TimeoutException("获取夸克原画直链超时，请检查网络连接或稍后重试");
+                    retryable = (attempt + 1 < maxAttempts);
+                }
+                catch (TimeoutException)
+                {
+                    lastErr = new TimeoutException("获取夸克原画直链超时，请检查网络连接或稍后重试");
+                    retryable = (attempt + 1 < maxAttempts);
+                }
+                catch (Exception ex)
+                {
+                    lastErr = ex;
+                    retryable = (attempt + 1 < maxAttempts);
                 }
                 if (!retryable) break;
-                try { await Task.Delay(120, ct).ConfigureAwait(false); } catch { break; }
+                try { await Task.Delay(150, ct).ConfigureAwait(false); } catch { break; }
             }
             if (json == null) throw lastErr ?? new Exception("无法获取文件下载地址");
             var list = JsonHelper.List(json, "data");

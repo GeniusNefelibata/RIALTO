@@ -53,7 +53,7 @@ namespace Rialto
                 add("top","保留上方");add("middle","居中取景");add("bottom","保留下方");
             }
             panel.Children.Add(new Border{Height=1,Margin=new Thickness(10,5,10,5),Background=CinemaTheme.LineStrongBrush});
-            add("online","在线选择 4K 剧照…");add("file","选择本地横图…");
+            add("online","在线选择横版剧照…");add("file","选择本地横图…");
             if(canHide)add("hide","隐藏当前主图");
             if(StudioArt.HasHidden(db))add("restore","恢复已隐藏的主图");
             popup.PreviewKeyDown+=delegate(object s,KeyEventArgs e){if(e.Key==Key.Escape){popup.IsOpen=false;anchor.Focus();e.Handled=true;}};
