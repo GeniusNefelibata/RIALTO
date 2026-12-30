@@ -1711,7 +1711,62 @@ namespace Rialto
             if (c.Rating > 0) sc += 4;
             if (c.Source == "douban") sc += 12;
             else if (c.Source == "maoyan") sc += 4;
+
+            // For multi-season TV series (or series without an explicit season > 1 in the local title),
+            // prefer the Season 1 / unseasoned series entry so the premiere year aligns with TMDB artwork.
+            if (wantTv)
+            {
+                int localSeasonHint = ExtractSeasonNumberFromTitle(local);
+                bool multiSeason = HasMultipleSeasons(item);
+                if (multiSeason || localSeasonHint <= 1)
+                {
+                    int candSeason = ExtractSeasonNumberFromTitle(c.Title);
+                    if (candSeason <= 0) candSeason = ExtractSeasonNumberFromTitle(c.OriginalTitle);
+                    if (candSeason == 0 || candSeason == 1) sc += 12;
+                    else if (candSeason >= 2) sc -= 14;
+                }
+            }
             return sc;
+        }
+
+        private static bool HasMultipleSeasons(MediaItem item)
+        {
+            if (item == null || item.Files == null || item.Files.Count < 2) return false;
+            int first = -1;
+            for (int i = 0; i < item.Files.Count; i++)
+            {
+                if (!item.Files[i].Season.HasValue) continue;
+                int s = item.Files[i].Season.Value;
+                if (first < 0) first = s;
+                else if (s != first) return true;
+            }
+            return false;
+        }
+
+        internal static int ExtractSeasonNumberFromTitle(string title)
+        {
+            if (string.IsNullOrWhiteSpace(title)) return 0;
+            var m = Regex.Match(title, @"(?:第\s*(\d{1,2}|[一二两三四五六七八九十]+)\s*季|Season\s*(\d{1,2})|(?<![a-z])S0?(\d{1,2})(?!\d))", RegexOptions.IgnoreCase);
+            if (!m.Success) return 0;
+            string g = m.Groups[1].Success ? m.Groups[1].Value : (m.Groups[2].Success ? m.Groups[2].Value : m.Groups[3].Value);
+            int num;
+            if (int.TryParse(g, out num)) return num;
+            const string cn = "一二三四五六七八九";
+            if (g == "十") return 10;
+            if (g.Length == 1)
+            {
+                if (g[0] == '两') return 2;
+                int idx = cn.IndexOf(g[0]);
+                if (idx >= 0) return idx + 1;
+            }
+            if (g.IndexOf('十') >= 0)
+            {
+                int ti = g.IndexOf('十');
+                int tens = ti == 0 ? 1 : (cn.IndexOf(g[0]) + 1);
+                int ones = ti + 1 < g.Length ? (cn.IndexOf(g[ti + 1]) + 1) : 0;
+                if (tens > 0 && ones >= 0) return tens * 10 + ones;
+            }
+            return 0;
         }
 
         private static HashSet<string> FindCrossEngineConsensusKeys(List<MetaSearchResult> results)

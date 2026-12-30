@@ -93,6 +93,7 @@ namespace Rialto
 
         private void PositionPanels()
         {
+            if (_isMiniMode) return;
             double h=Math.Max(126,_bottomBar.ActualHeight+8);
             pausePanel.MaxWidth=Math.Max(100,_root.ActualWidth*.62);
             pausePanel.Margin=new Thickness(Math.Max(24,(_root.ActualWidth-1280)/2),0,0,h+52);
@@ -107,7 +108,7 @@ namespace Rialto
 
         private void ShowVolumePanel()
         {
-            if (_episodeDrawerOpen || !string.IsNullOrEmpty(_openPopup)) return;
+            if (_isMiniMode || _episodeDrawerOpen || !string.IsNullOrEmpty(_openPopup)) return;
             volumeDelay.Stop();
             UpdateVolumeLabel();
             _seekTooltip.Visibility=Visibility.Collapsed;
@@ -137,7 +138,7 @@ namespace Rialto
         private void RefreshPlayerInfo(double pos,double end,bool paused,bool buffering)
         {
             previewEnd=end;
-            bool show=pendingEpisode==null && !_eofHandled && _uiVisible && paused && !buffering && !_isLoadingMedia && _lastDuration>0 &&
+            bool show=!_isMiniMode && pendingEpisode==null && !_eofHandled && _uiVisible && paused && !buffering && !_isLoadingMedia && _lastDuration>0 &&
                 _root.ActualHeight>=450 && !_episodeDrawerOpen && string.IsNullOrEmpty(_openPopup) &&
                 volumePanel.Visibility!=Visibility.Visible && _statsCard.Visibility!=Visibility.Visible &&
                 _errorOverlay.Visibility!=Visibility.Visible && _loadingOverlay.Visibility!=Visibility.Visible;

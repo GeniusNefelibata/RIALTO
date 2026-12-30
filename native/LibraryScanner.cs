@@ -160,40 +160,61 @@ namespace Rialto
                 var grouped = MergeDuplicateItemsByMeta(grpRes.Items);
                 int noiseCount = grpRes.FilteredNoiseCount;
 
-                // Self-healing metadata preservation + 100% permanent protection for ManualLocked items!
+                // Self-healing metadata preservation + 100% permanent protection for ManualLocked & matched items!
                 var oldByKey = new Dictionary<string, MediaItem>(StringComparer.OrdinalIgnoreCase);
                 var oldLockedByFid = new Dictionary<string, MediaItem>(StringComparer.OrdinalIgnoreCase);
+                var oldMetaByFid = new Dictionary<string, MediaItem>(StringComparer.OrdinalIgnoreCase);
                 var oldSnapshot = _store.GetLibrarySnapshot();
                 foreach (var old in oldSnapshot)
                 {
                     if (!string.IsNullOrEmpty(old.Key)) oldByKey[old.Key] = old;
-                    if (old.ManualLocked && old.Files != null)
+                    if (old.Files != null)
                     {
-                        foreach (var of in old.Files)
-                            if (!string.IsNullOrEmpty(of.Fid)) oldLockedByFid[of.Fid] = old;
+                        if (old.ManualLocked)
+                        {
+                            foreach (var of in old.Files)
+                                if (!string.IsNullOrEmpty(of.Fid)) oldLockedByFid[of.Fid] = old;
+                        }
+                        else if (old.Meta != null)
+                        {
+                            foreach (var of in old.Files)
+                                if (!string.IsNullOrEmpty(of.Fid) && !oldMetaByFid.ContainsKey(of.Fid))
+                                    oldMetaByFid[of.Fid] = old;
+                        }
                     }
                 }
-                // Count how many distinct newly-grouped items reference each previously locked item.
-                // If an old multi-file movie stayed intact (refCount <= 1), always preserve its ManualLocked state;
+                // Count how many distinct newly-grouped items reference each previously locked/matched item.
+                // If an old multi-file movie stayed intact (refCount <= 1), always preserve its state;
                 // only guard with IsMetaConsistentWithLocal when a mis-merged legacy container is split across 2+ new items.
                 var lockedRefCount = new Dictionary<MediaItem, int>();
+                var metaRefCount = new Dictionary<MediaItem, int>();
                 foreach (var item in grouped)
                 {
-                    var touched = new HashSet<MediaItem>();
+                    var touchedLocked = new HashSet<MediaItem>();
+                    var touchedMeta = new HashSet<MediaItem>();
                     if (item.Files != null)
                     {
                         foreach (var nf in item.Files)
                         {
+                            if (string.IsNullOrEmpty(nf.Fid)) continue;
                             MediaItem cand;
-                            if (!string.IsNullOrEmpty(nf.Fid) && oldLockedByFid.TryGetValue(nf.Fid, out cand))
-                                touched.Add(cand);
+                            if (oldLockedByFid.TryGetValue(nf.Fid, out cand))
+                                touchedLocked.Add(cand);
+                            if (oldMetaByFid.TryGetValue(nf.Fid, out cand))
+                                touchedMeta.Add(cand);
                         }
                     }
-                    foreach (var cand in touched)
+                    foreach (var cand in touchedLocked)
                     {
                         int c;
                         lockedRefCount.TryGetValue(cand, out c);
                         lockedRefCount[cand] = c + 1;
+                    }
+                    foreach (var cand in touchedMeta)
+                    {
+                        int c;
+                        metaRefCount.TryGetValue(cand, out c);
+                        metaRefCount[cand] = c + 1;
                     }
                 }
 
@@ -230,6 +251,26 @@ namespace Rialto
                             bool safeKeyLock = !byKeyCand.ManualLocked || byKeyCand.Kind == "tv" || byKeyCand.Files.Count <= 1 || refs <= 1
                                 || (byKeyCand.Meta != null && MetadataService.IsMetaConsistentWithLocal(item, byKeyCand.Meta));
                             if (safeKeyLock) prev = byKeyCand;
+                        }
+                    }
+                    // Fallback by Fid for already-matched items (e.g. canonicalized TV key or renamed folder)
+                    // so re-syncing never throws away valid metadata and triggers random re-matching!
+                    if (prev == null && item.Files != null)
+                    {
+                        foreach (var nf in item.Files)
+                        {
+                            MediaItem cand;
+                            if (!string.IsNullOrEmpty(nf.Fid) && oldMetaByFid.TryGetValue(nf.Fid, out cand)
+                                && cand.Kind == item.Kind && cand.Meta != null)
+                            {
+                                int refs = 0;
+                                metaRefCount.TryGetValue(cand, out refs);
+                                if ((refs <= 1 || cand.Kind == "tv") && MetadataService.IsMetaConsistentWithLocal(item, cand.Meta))
+                                {
+                                    prev = cand;
+                                    break;
+                                }
+                            }
                         }
                     }
 
@@ -439,6 +480,18 @@ namespace Rialto
             // or when one uses English (`Inception`) and the other is bilingual (`盗梦空间 Inception`).
             var absorbed = new HashSet<MediaItem>();
             var titleWork = new List<MediaItem>(items);
+            // Deterministic merge target priority so async directory scan order never flips Season 1 -> Season 2/3!
+            titleWork.Sort(delegate(MediaItem a, MediaItem b)
+            {
+                if (a.ManualLocked != b.ManualLocked) return a.ManualLocked ? -1 : 1;
+                bool ma = a.Meta != null, mb = b.Meta != null;
+                if (ma != mb) return ma ? -1 : 1;
+                int sa = a.Season ?? 99, sb = b.Season ?? 99;
+                if (a.Kind == "tv" && b.Kind == "tv" && sa != sb) return sa.CompareTo(sb);
+                int ya = a.Year ?? 9999, yb = b.Year ?? 9999;
+                if (ya != yb) return ya.CompareTo(yb);
+                return string.Compare(a.Key ?? "", b.Key ?? "", StringComparison.OrdinalIgnoreCase);
+            });
             for (int i = 0; i < titleWork.Count; i++)
             {
                 var a = titleWork[i];
@@ -687,6 +740,12 @@ namespace Rialto
                         : target.Title;
                     string stripped = MetadataService.StripSeasonSuffix(baseTitle);
                     if (!string.IsNullOrWhiteSpace(stripped)) target.Title = stripped;
+                    string strippedRaw = MetadataService.StripSeasonSuffix(target.RawTitle);
+                    if (!string.IsNullOrWhiteSpace(strippedRaw))
+                    {
+                        target.RawTitle = strippedRaw;
+                        target.Key = "tv:" + MediaParser.NormalizeKey(strippedRaw) + ":";
+                    }
                 }
                 else if (!target.ManualLocked && !MediaParser.HasCjk(target.Title) && MediaParser.HasCjk(src.Title))
                 {

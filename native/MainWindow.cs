@@ -45,7 +45,10 @@ namespace Rialto
         private readonly Grid _playerLayer;
         private MpvVideoHost _mpvHost;
         private PlayerOverlayWindow _playerOverlay;
+        private MiniPlayerWindow _miniPlayer;
         private bool _playerOpen;
+        private bool _inMiniMode;
+        private bool _wasFullscreenBeforeMini;
         private bool _isFullscreen;
         private bool _togglingFullscreen;
         private WindowState _prevWindowState;
@@ -505,6 +508,7 @@ namespace Rialto
 
         private void ShowLoginScreen(string err)
         {
+            if (_playerOpen && _playerOverlay != null) _playerOverlay.ClosePlayer();
             _scanner.Cancel();
             if (_dismissFilms != null) _dismissFilms();
             ResetVisits();
@@ -1497,7 +1501,7 @@ namespace Rialto
             {
                 _playerOverlay = new PlayerOverlayWindow(
                     this, _store, _quark, _mpvHost,
-                    ClosePlayer, ToggleFullscreen, delegate { return _isFullscreen; }, _net115);
+                    ClosePlayer, ToggleFullscreen, delegate { return _isFullscreen; }, _net115, ToggleMiniMode);
             }
         }
 
@@ -1540,6 +1544,12 @@ namespace Rialto
             EnsurePlayerInitialized();
             if (_playerOpen)
             {
+                if (_inMiniMode)
+                {
+                    bool samePlaying = item.Id == _playerOverlay.CurrentItemId && file.Fid == _playerOverlay.CurrentFid;
+                    ExitMiniMode(true);
+                    if (samePlaying) return;
+                }
                 _playerOverlay.OpenMedia(item, file, clickedAt);
                 _playerOverlay.Activate();
                 return;
@@ -1571,8 +1581,131 @@ namespace Rialto
             }));
         }
 
+        private void ToggleMiniMode()
+        {
+            if (!_playerOpen || _playerOverlay == null || _mpvHost == null) return;
+            if (_inMiniMode) ExitMiniMode(true);
+            else EnterMiniMode();
+        }
+
+        private void EnterMiniMode()
+        {
+            if (!_playerOpen || _inMiniMode || _mpvHost == null || _playerOverlay == null) return;
+            if (_mpvHost.ChildHwnd == IntPtr.Zero) return;
+
+            _inMiniMode = true;
+            _wasFullscreenBeforeMini = _isFullscreen;
+
+            if (_miniPlayer == null)
+            {
+                _miniPlayer = new MiniPlayerWindow(
+                    delegate
+                    {
+                        if (_playerOverlay != null) _playerOverlay.ClosePlayer();
+                        else ClosePlayer();
+                    },
+                    delegate(double left, double top, double width)
+                    {
+                        try
+                        {
+                            _store.SavePref("miniLeft", Math.Round(left));
+                            _store.SavePref("miniTop", Math.Round(top));
+                            _store.SavePref("miniWidth", Math.Round(width));
+                        }
+                        catch { }
+                    });
+            }
+
+            if (_isFullscreen) ExitFullscreen();
+            _playerLayer.Visibility = Visibility.Collapsed;
+            _appLayer.Opacity = 1.0;
+            _appLayer.Visibility = Visibility.Visible;
+            UpdateFrame();
+
+            double aspect = _mpvHost.GetVideoAspectRatio();
+            _miniPlayer.PlaceInitialBounds(_store, aspect);
+            _miniPlayer.BindAttachedWindows(_mpvHost, _playerOverlay);
+            _miniPlayer.Show();
+
+            int cw, ch;
+            _miniPlayer.GetClientSizePx(out cw, out ch);
+            _mpvHost.AttachToParent(_miniPlayer.Hwnd, cw, ch);
+
+            _playerOverlay.Owner = _miniPlayer;
+            _playerOverlay.SetMiniMode(true, _miniPlayer);
+            if (!_playerOverlay.IsVisible) _playerOverlay.Show();
+            _miniPlayer.SetPinned(true);
+            _miniPlayer.SyncAttachedWindows();
+            _playerOverlay.Activate();
+
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate
+            {
+                if (_inMiniMode && _miniPlayer != null && _miniPlayer.IsVisible)
+                {
+                    _miniPlayer.ApplyTopmostWin32(_miniPlayer.IsPinned);
+                    _miniPlayer.SyncAttachedWindows();
+                }
+            }));
+        }
+
+        private void ExitMiniMode(bool restoreFullView)
+        {
+            if (!_inMiniMode) return;
+            _inMiniMode = false;
+
+            if (_miniPlayer != null)
+            {
+                _miniPlayer.ApplyTopmostWin32(false);
+                _miniPlayer.UnbindAttachedWindows();
+            }
+            if (_playerOverlay != null)
+            {
+                _playerOverlay.SetMiniMode(false, null);
+                _playerOverlay.Topmost = false;
+                _playerOverlay.Owner = this;
+            }
+
+            if (restoreFullView)
+            {
+                if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+                _appLayer.Visibility = Visibility.Collapsed;
+                _playerLayer.Visibility = Visibility.Visible;
+                if (_mpvHost != null) _mpvHost.RestoreOriginalParent();
+                if (_miniPlayer != null && _miniPlayer.IsVisible) _miniPlayer.Hide();
+
+                if (_wasFullscreenBeforeMini) EnterFullscreen();
+                else UpdateFrame();
+
+                Activate();
+                if (_playerOverlay != null)
+                {
+                    if (!_playerOverlay.IsVisible) _playerOverlay.Show();
+                    SyncOverlay();
+                    _playerOverlay.UpdateFullscreenIcon();
+                    _playerOverlay.Activate();
+                }
+
+                Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate
+                {
+                    if (_playerOpen && !_inMiniMode)
+                    {
+                        if (_mpvHost != null) _mpvHost.UpdateWindowPos();
+                        SyncOverlay();
+                        if (_playerOverlay != null && _playerOverlay.IsVisible) _playerOverlay.Activate();
+                    }
+                }));
+            }
+            else
+            {
+                if (_mpvHost != null) _mpvHost.RestoreOriginalParent();
+                if (_miniPlayer != null && _miniPlayer.IsVisible) _miniPlayer.Hide();
+            }
+        }
+
         private void ClosePlayer()
         {
+            bool wasMini = _inMiniMode;
+            if (_inMiniMode) ExitMiniMode(false);
             if (_isFullscreen) ExitFullscreen();
             _playerOpen = false;
             UpdateFrame();
@@ -1581,15 +1714,28 @@ namespace Rialto
             foreach(var entry in _store.GetLibrarySnapshot())EpisodeCatalog.QueueIntro(_store,_meta,entry);
             EpisodeCatalog.Scan(_store,_store.GetLibrarySnapshot());
             _playerLayer.Visibility = Visibility.Collapsed;
-            _appLayer.Opacity = 0;
-            _appLayer.Visibility = Visibility.Visible;
-            _appLayer.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(220)) { EasingFunction = _easeOut });
-            Activate();
+            if (!wasMini)
+            {
+                _appLayer.Opacity = 0;
+                _appLayer.Visibility = Visibility.Visible;
+                _appLayer.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(220)) { EasingFunction = _easeOut });
+                Activate();
+            }
+            else
+            {
+                _appLayer.Opacity = 1;
+                _appLayer.Visibility = Visibility.Visible;
+            }
             ReturnFromPlayback(_playerOverlay.PlayedItemId, _playerOverlay.PlayedFid);
         }
 
         private void SyncOverlay()
         {
+            if (_inMiniMode)
+            {
+                if (_miniPlayer != null && _miniPlayer.IsVisible) _miniPlayer.SyncAttachedWindows();
+                return;
+            }
             if (_playerOpen && _playerOverlay != null && _playerOverlay.IsVisible)
             {
                 _playerOverlay.SyncBoundsTo(_playerLayer);
@@ -1665,6 +1811,7 @@ namespace Rialto
         private void OnWindowStateChanged(object sender, EventArgs e)
         {
             if (_togglingFullscreen) return;
+            if (_inMiniMode) return;
             if (!_playerOpen || _playerOverlay == null) return;
             if (WindowState == WindowState.Minimized) _playerOverlay.Hide();
             else
@@ -1680,7 +1827,7 @@ namespace Rialto
                 e.Handled=true;Travel(e.Key==Key.BrowserForward||e.SystemKey==Key.Right);return;
             }
             if(_films!=null){if(e.Key==Key.Escape){e.Handled=true;_dismissFilms();}return;}
-            if (_playerOpen) return;
+            if (_playerOpen && !_inMiniMode) return;
             if(e.Key==Key.Escape && _route=="detail" && !_searchBox.IsKeyboardFocusWithin){
                 e.Handled=true;BackToShelf();return;
             }
@@ -1719,6 +1866,13 @@ namespace Rialto
                     CompositionTarget.Rendering -= OnSmoothScrollTick;
                 }
                 if (_loginView != null) _loginView.StopTimers();
+                if (_inMiniMode) ExitMiniMode(false);
+                if (_miniPlayer != null)
+                {
+                    _miniPlayer.AllowTrueClose();
+                    _miniPlayer.Close();
+                    _miniPlayer = null;
+                }
                 if (_playerOverlay != null)
                 {
                     _playerOverlay.FlushPendingPrefs();

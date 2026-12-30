@@ -70,10 +70,11 @@ namespace Rialto
         private void UpdateFrame()
         {
             if (_togglingFullscreen || WindowState==WindowState.Minimized) return;
+            bool fullPlayer = _playerOpen && !_inMiniMode;
             frameActions.Visibility=_isFullscreen ? Visibility.Collapsed : Visibility.Visible;
-            if (framePill!=null) framePill.Visibility=(_isFullscreen || _playerOpen) ? Visibility.Collapsed : Visibility.Visible;
+            if (framePill!=null) framePill.Visibility=(_isFullscreen || fullPlayer) ? Visibility.Collapsed : Visibility.Visible;
             // The native video HWND sits above WPF controls when playing in a window.
-            _playerLayer.Margin=new Thickness(0,_playerOpen && !_isFullscreen ? 22 : 0,0,0);
+            _playerLayer.Margin=new Thickness(0,fullPlayer && !_isFullscreen ? 22 : 0,0,0);
             bool max=WindowState==WindowState.Maximized;
             ((System.Windows.Shapes.Path)zoomAction.Content).Data=Geometry.Parse(max
                 ? "M1,3 H9 V11 H1 Z M3,3 V1 H11 V9 H9" : "M1,1 H11 V11 H1 Z");

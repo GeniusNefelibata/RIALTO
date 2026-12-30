@@ -160,6 +160,11 @@ namespace Rialto {
             if(!logo && !still)continue;
             int year=m.Year??item.Year??0;if(year<1880)continue;
             string kind=item.Kind=="tv"?"tv":"movie";
+            if(kind=="tv"){
+                int sn=MetadataService.ExtractSeasonNumberFromTitle(m.Title);
+                if(sn<=0)sn=MetadataService.ExtractSeasonNumberFromTitle(m.OriginalTitle);
+                if(sn>=2 && year>1950+sn) year=year-(sn-1);
+            }
             var titles=Titles(m.OriginalTitle,m.Title,kind);
             if(titles.Length==0)continue;
             if(logo)pending[path]=DateTime.MaxValue;

@@ -156,9 +156,9 @@ namespace Rialto
             actions.Children.Add(play);
             content.Children.Add(actions);
             nextPanel = GlassPanel(new Viewbox { Child=content, StretchDirection=StretchDirection.DownOnly });
-            nextPanel.Padding = new Thickness(20,18,20,18);
+            nextPanel.Padding = _isMiniMode ? new Thickness(12,10,12,10) : new Thickness(20,18,20,18);
             nextPanel.HorizontalAlignment = HorizontalAlignment.Right;
-            nextPanel.Margin = new Thickness(12,80,24,158);
+            nextPanel.Margin = _isMiniMode ? new Thickness(10,32,10,56) : new Thickness(12,80,24,158);
             nextPanel.BeginAnimation(UIElement.OpacityProperty,new DoubleAnimation(0,1,TimeSpan.FromMilliseconds(160)));
             _root.Children.Add(nextPanel);
             nextWatch.Restart();

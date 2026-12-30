@@ -145,7 +145,18 @@ namespace Rialto
         private const int WS_CLIPCHILDREN = 0x02000000;
         private const int WS_CLIPSIBLINGS = 0x04000000;
         private const int BLACK_BRUSH = 4;
+        private const uint WM_SIZE = 0x0005;
+        private const int SW_SHOWNA = 8;
         private const string HOST_CLASS_NAME = "RialtoMpvBlackHost";
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
 
         private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
         private static readonly WndProcDelegate _blackWndProc = BlackHostWndProc;
@@ -186,6 +197,34 @@ namespace Rialto
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool DestroyWindow(IntPtr hwnd);
 
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern IntPtr SetParent(IntPtr hWndChild, IntPtr hWndNewParent);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool InvalidateRect(IntPtr hWnd, IntPtr lpRect, bool bErase);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+        private const uint GW_CHILD = 5;
+        private const uint SWP_NOZORDER = 0x0004;
+        private const uint SWP_NOACTIVATE = 0x0010;
+        private const uint SWP_FRAMECHANGED = 0x0020;
+        private const uint SWP_SHOWWINDOW = 0x0040;
+        private const uint SWP_ASYNCWINDOWPOS = 0x4000;
+
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
         private static extern IntPtr GetModuleHandle(string lpModuleName);
 
@@ -194,6 +233,16 @@ namespace Rialto
 
         private static IntPtr BlackHostWndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
         {
+            if (msg == WM_SIZE && hWnd != IntPtr.Zero)
+            {
+                int w = Math.Max(1, (int)(lParam.ToInt64() & 0xFFFF));
+                int h = Math.Max(1, (int)((lParam.ToInt64() >> 16) & 0xFFFF));
+                IntPtr child = GetWindow(hWnd, GW_CHILD);
+                if (child != IntPtr.Zero)
+                {
+                    SetWindowPos(child, IntPtr.Zero, 0, 0, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+                }
+            }
             return DefWindowProc(hWnd, msg, wParam, lParam);
         }
 
@@ -222,6 +271,8 @@ namespace Rialto
         }
 
         private IntPtr _hwnd = IntPtr.Zero;
+        private IntPtr _videoHwnd = IntPtr.Zero;
+        private bool _isReparented;
         private IntPtr _mpv = IntPtr.Zero;
         private readonly AppStore _store;
         private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
@@ -229,6 +280,8 @@ namespace Rialto
 
         public event Action Ready;
         public string InitError { get; private set; }
+        public IntPtr ChildHwnd { get { return _videoHwnd != IntPtr.Zero ? _videoHwnd : _hwnd; } }
+        public bool IsReparented { get { return _isReparented; } }
 
         public MpvVideoHost(AppStore store)
         {
@@ -241,14 +294,114 @@ namespace Rialto
         protected override HandleRef BuildWindowCore(HandleRef hwndParent)
         {
             string cls = EnsureBlackHostClass();
+            int initW = Math.Max(1, (int)ActualWidth);
+            int initH = Math.Max(1, (int)ActualHeight);
             _hwnd = CreateWindowEx(
                 0, cls, "",
                 WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
-                0, 0, Math.Max(1, (int)ActualWidth), Math.Max(1, (int)ActualHeight),
+                0, 0, initW, initH,
                 hwndParent.Handle, IntPtr.Zero, GetModuleHandle(null), IntPtr.Zero);
+
+            // Dedicated unsubclassed Win32 child passed to libmpv as wid.
+            // Because WPF HwndHost only subclasses _hwnd, reparenting _videoHwnd to
+            // MiniPlayerWindow avoids HwndHost fighting SetWindowPos or calling SW_HIDE.
+            _videoHwnd = CreateWindowEx(
+                0, cls, "",
+                WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+                0, 0, initW, initH,
+                _hwnd, IntPtr.Zero, GetModuleHandle(null), IntPtr.Zero);
 
             InitMpv();
             return new HandleRef(this, _hwnd);
+        }
+
+        protected override void OnWindowPositionChanged(Rect rcBoundingBox)
+        {
+            base.OnWindowPositionChanged(rcBoundingBox);
+            if (!_isReparented && _hwnd != IntPtr.Zero && _videoHwnd != IntPtr.Zero)
+            {
+                RECT rc;
+                if (GetClientRect(_hwnd, out rc))
+                {
+                    int w = Math.Max(1, rc.Right - rc.Left);
+                    int h = Math.Max(1, rc.Bottom - rc.Top);
+                    SetWindowPos(_videoHwnd, IntPtr.Zero, 0, 0, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                }
+            }
+        }
+
+        public bool AttachToParent(IntPtr newParent, int widthPx, int heightPx)
+        {
+            if (_videoHwnd == IntPtr.Zero || newParent == IntPtr.Zero) return false;
+            _isReparented = true;
+            SetParent(_videoHwnd, newParent);
+            ShowWindow(_videoHwnd, SW_SHOWNA);
+            SetWindowPos(
+                _videoHwnd, IntPtr.Zero, 0, 0,
+                Math.Max(1, widthPx), Math.Max(1, heightPx),
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+            InvalidateRect(_videoHwnd, IntPtr.Zero, false);
+            return true;
+        }
+
+        public void SyncReparentedSize(int widthPx, int heightPx)
+        {
+            if (!_isReparented || _videoHwnd == IntPtr.Zero) return;
+            if (!IsWindowVisible(_videoHwnd)) ShowWindow(_videoHwnd, SW_SHOWNA);
+            SetWindowPos(
+                _videoHwnd, IntPtr.Zero, 0, 0,
+                Math.Max(1, widthPx), Math.Max(1, heightPx),
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+
+        public void RestoreOriginalParent(int widthPx = 0, int heightPx = 0)
+        {
+            if (!_isReparented) return;
+            _isReparented = false;
+            if (_videoHwnd != IntPtr.Zero && _hwnd != IntPtr.Zero)
+            {
+                SetParent(_videoHwnd, _hwnd);
+                ShowWindow(_videoHwnd, SW_SHOWNA);
+                int w = widthPx;
+                int h = heightPx;
+                if (w <= 0 || h <= 0)
+                {
+                    RECT rc;
+                    if (GetClientRect(_hwnd, out rc))
+                    {
+                        w = rc.Right - rc.Left;
+                        h = rc.Bottom - rc.Top;
+                    }
+                }
+                if (w > 0 && h > 0)
+                {
+                    SetWindowPos(
+                        _videoHwnd, IntPtr.Zero, 0, 0,
+                        w, h,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+                }
+            }
+            try { UpdateWindowPos(); } catch { }
+        }
+
+        public double GetVideoAspectRatio()
+        {
+            double aspect = GetDouble("video-params/aspect", 0);
+            if (aspect <= 0.1 || double.IsNaN(aspect) || double.IsInfinity(aspect))
+            {
+                double dw = GetDouble("dwidth", 0);
+                double dh = GetDouble("dheight", 0);
+                if (dw > 0 && dh > 0) aspect = dw / dh;
+            }
+            if (aspect <= 0.1 || double.IsNaN(aspect) || double.IsInfinity(aspect))
+            {
+                long vw = GetInt64("video-params/w", 0);
+                long vh = GetInt64("video-params/h", 0);
+                if (vw > 0 && vh > 0) aspect = (double)vw / vh;
+            }
+            if (aspect <= 0.1 || double.IsNaN(aspect) || double.IsInfinity(aspect))
+                aspect = 16.0 / 9.0;
+            return Math.Max(1.25, Math.Min(2.55, aspect));
         }
 
         private void InitMpv()
@@ -266,7 +419,7 @@ namespace Rialto
                     return;
                 }
 
-                long wid = _hwnd.ToInt64();
+                long wid = (_videoHwnd != IntPtr.Zero ? _videoHwnd : _hwnd).ToInt64();
                 // Try gpu-next (libplacebo: Dolby Vision P5/P8/P7-RPU tone mapping & HDR) first,
                 // cleanly falling back to standard gpu if an older graphics driver rejects gpu-next.
                 bool initOk = ConfigureAndInitializeMpv(wid, true);
@@ -330,7 +483,7 @@ namespace Rialto
             SetOpt("stream-buffer-size", "64KiB");
             SetOpt("demuxer-mkv-probe-start-time", "no");
             SetOpt("network-timeout", "20");
-            SetOpt("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
+            SetOpt("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=5xx,reconnect_delay_max=5");
             SetOpt("tls-verify", "no");
 
             // Native libass + PGS embedded & external Chinese subtitle rendering
@@ -786,7 +939,13 @@ namespace Rialto
 
         protected override void DestroyWindowCore(HandleRef hwnd)
         {
+            RestoreOriginalParent();
             Shutdown();
+            if (_videoHwnd != IntPtr.Zero)
+            {
+                DestroyWindow(_videoHwnd);
+                _videoHwnd = IntPtr.Zero;
+            }
             if (_hwnd != IntPtr.Zero)
             {
                 DestroyWindow(_hwnd);

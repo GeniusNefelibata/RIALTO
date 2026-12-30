@@ -446,6 +446,20 @@ namespace Rialto
                 string primaryTitle, enAlias;
                 ExtractBestTitleAndAlias(baseName, vf.Path, isTv, rootName, out primaryTitle, out enAlias);
                 if (string.IsNullOrWhiteSpace(primaryTitle)) primaryTitle = baseName;
+                if (isTv)
+                {
+                    string strippedPrimary = Regex.Replace(primaryTitle,
+                        @"[\s·:：\-]*(?:第\s*(?:\d{1,2}|[一二三四五六七八九十]+)\s*季|Season\s*\d{1,2}|S0?\d{1,2})\s*$",
+                        "", RegexOptions.IgnoreCase).Trim();
+                    if (!string.IsNullOrWhiteSpace(strippedPrimary)) primaryTitle = strippedPrimary;
+                    if (!string.IsNullOrEmpty(enAlias))
+                    {
+                        string strippedAlias = Regex.Replace(enAlias,
+                            @"[\s·:：\-]*(?:Season\s*\d{1,2}|S0?\d{1,2})\s*$",
+                            "", RegexOptions.IgnoreCase).Trim();
+                        if (!string.IsNullOrWhiteSpace(strippedAlias)) enAlias = strippedAlias;
+                    }
+                }
 
                 string kind = isTv ? "tv" : "movie";
                 string category = InferCategory(vf.Path, isTv);

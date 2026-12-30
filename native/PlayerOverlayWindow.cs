@@ -23,6 +23,7 @@ namespace Rialto
     /// </summary>
     public partial class PlayerOverlayWindow : Window
     {
+        private readonly MainWindow _mainOwner;
         private readonly AppStore _store;
         private readonly QuarkClient _quark;
         private readonly Netdisk115Client _net115;
@@ -30,6 +31,7 @@ namespace Rialto
         private readonly Action _onCloseRequested;
         private readonly Action _onToggleFullscreen;
         private readonly Func<bool> _isFullscreen;
+        private readonly Action _onToggleMiniMode;
 
         private MediaItem _item;
         private MediaFile _file;
@@ -117,6 +119,7 @@ namespace Rialto
         private readonly Button _subBtn;
         private readonly Button _qualityBtn;
         private readonly Button _settingsBtn;
+        private readonly Button _miniBtn;
         private readonly Button _fsBtn;
 
         private readonly Border _popupBackdrop;
@@ -148,6 +151,8 @@ namespace Rialto
         private bool _uiVisible = true;
         private DateTime _lastClickAt = DateTime.MinValue;
         private bool _eofHandled;
+        private int _autoRecoverCount;
+        private long _autoRecoverWindowStartMs;
         private bool _allowTrueClose;
 
         public void AllowTrueClose()
@@ -175,9 +180,11 @@ namespace Rialto
             Action onCloseRequested,
             Action onToggleFullscreen,
             Func<bool> isFullscreen,
-            Netdisk115Client net115 = null)
+            Netdisk115Client net115 = null,
+            Action onToggleMiniMode = null)
         {
             Owner = owner;
+            _mainOwner = owner as MainWindow;
             _store = store;
             _quark = quark;
             _net115 = net115;
@@ -185,6 +192,7 @@ namespace Rialto
             _onCloseRequested = onCloseRequested;
             _onToggleFullscreen = onToggleFullscreen;
             _isFullscreen = isFullscreen;
+            _onToggleMiniMode = onToggleMiniMode;
 
             WindowStyle = WindowStyle.None;
             AllowsTransparency = true;
@@ -526,7 +534,7 @@ namespace Rialto
             errStack.Children.Add(_errorText);
             var errBtns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
             var retryBtn = CinemaTheme.CreateIvoryButton("重新加载", "refresh", 38, 13.5);
-            retryBtn.Click += delegate { ReloadCurrentAsync(true); };
+            retryBtn.Click += delegate { _autoRecoverCount = 0; ReloadCurrentAsync(true, _lastTimePos > 2 ? (double?)_lastTimePos : null); };
             errBtns.Children.Add(retryBtn);
             var switchResBtn = CinemaTheme.CreateGlassButton("切换清晰度", null, 38, 13.5);
             switchResBtn.Margin = new Thickness(10, 0, 0, 0);
@@ -794,6 +802,12 @@ namespace Rialto
             _settingsBtn.Click += delegate { TogglePopup("settings"); };
             rightCtrl.Children.Add(_settingsBtn);
 
+            _miniBtn = CinemaTheme.CreateIconButton("pip", 38, 18);
+            _miniBtn.Margin = new Thickness(4, 0, 0, 0);
+            _miniBtn.ToolTip = "小窗播放 (P)";
+            _miniBtn.Click += delegate { if (_onToggleMiniMode != null) _onToggleMiniMode(); };
+            rightCtrl.Children.Add(_miniBtn);
+
             _fsBtn = CinemaTheme.CreateIconButton("maximize", 38, 18);
             _fsBtn.Margin = new Thickness(4, 0, 0, 0);
             _fsBtn.ToolTip = "全屏 (F)";
@@ -913,10 +927,20 @@ namespace Rialto
             _episodeDrawer.RenderTransform = _drawerTx;
             _episodeDrawer.Visibility = Visibility.Collapsed;
             _root.Children.Add(_episodeDrawer);
+            BuildMiniHud();
 
             /* ---------------- INTERACTIONS ---------------- */
-            _root.MouseMove += delegate { WakeUi(); };
+            _root.MouseMove += delegate(object s, MouseEventArgs e)
+            {
+                if (_isMiniMode) OnMiniRootMouseMove(e);
+                else WakeUi();
+            };
             _root.MouseLeftButtonDown += OnRootMouseDown;
+            _root.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
+            {
+                if (_isMiniMode) OnMiniRootMouseUp(e);
+            };
+            _root.MouseLeave += delegate { if (_isMiniMode) OnMiniRootMouseLeave(); };
             _root.MouseWheel += OnRootMouseWheel;
             PreviewKeyDown += OnOverlayKeyDown;
             PreviewMouseDown+=delegate(object sender,MouseButtonEventArgs e){
@@ -934,6 +958,13 @@ namespace Rialto
             _hideTimer.Tick += delegate
             {
                 _hideTimer.Stop();
+                if (_isMiniMode)
+                {
+                    if (_miniDraggingSeek || pendingEpisode != null) return;
+                    if (IsMiniControlHovered() && _lastPausedState != true) { _hideTimer.Start(); return; }
+                    if (_mpv.IsReady && _lastPausedState != true) SetUiVisible(false);
+                    return;
+                }
                 if (!string.IsNullOrEmpty(_openPopup) || _episodeDrawerOpen || _isDraggingSeek || pendingEpisode != null) return;
                 if ((_bottomBar.IsMouseOver && _lastPausedState!=true) || volumePanel.IsMouseOver || _volSlider.IsMouseCaptureWithin) { _hideTimer.Start(); return; }
                 if (_mpv.IsReady) SetUiVisible(false);
@@ -1045,9 +1076,60 @@ namespace Rialto
             return btn;
         }
 
+        private bool IsNearRealEnd(double pos, double dur)
+        {
+            if (dur <= 10) return false;
+            return pos >= dur - 25 || (dur < 60 && pos >= dur * 0.85);
+        }
+
+        private string FormatPlaybackError(string baseErr)
+        {
+            int upStatus = LocalStreamProxy.Instance.LastUpstreamStatus;
+            string upErr = LocalStreamProxy.Instance.LastUpstreamError ?? "";
+            if (upStatus == 412)
+            {
+                return (Is115Current() ? "115 网盘" : "夸克网盘")
+                    + "当前触发临时风控拦截（HTTP 412），常见于多端同时使用或短时间高频请求。请暂停另一端并静置几分钟，或重新扫码登录后重试。";
+            }
+            if (upStatus == 401 || upStatus == 403)
+            {
+                return (Is115Current() ? "115 网盘" : "夸克网盘")
+                    + "直链鉴权已失效（HTTP " + upStatus + "），请点击「重新加载」或在设置中重新登录。";
+            }
+            if (upStatus == 429 || upStatus == 503)
+            {
+                return (Is115Current() ? "115 网盘" : "夸克网盘")
+                    + "当前并发限流（HTTP " + upStatus + "），请稍等几秒后点击「重新加载」。";
+            }
+            if (!string.IsNullOrEmpty(upErr))
+                return baseErr + "\n（上游异常：" + upErr + "）";
+            return baseErr;
+        }
+
         private void TogglePlayPauseWithFeedback()
         {
             CancelNext();
+            if (_mpv.IsEofReached() && !_isLoadingMedia)
+            {
+                double dur = _lastDuration > 0 ? _lastDuration : _mpv.GetDuration();
+                double pos = _lastTimePos > 0 ? _lastTimePos : _mpv.GetTimePos();
+                if (dur > 10 && !IsNearRealEnd(pos, dur))
+                {
+                    if (_item != null && _file != null && pos > 2)
+                        _store.SaveProgress(_item.Id, _file.Fid, pos, dur);
+                    _autoRecoverCount = 0;
+                    ShowCenterFeedback("play", "正在续连");
+                    ReloadCurrentAsync(true, pos);
+                    WakeUi();
+                    return;
+                }
+                _eofHandled = false;
+                _mpv.SeekAbsolute(0);
+                _mpv.SetPaused(false);
+                ShowCenterFeedback("play", "重新播放");
+                WakeUi();
+                return;
+            }
             bool willPause = !_mpv.GetPaused();
             _mpv.TogglePause();
             ShowCenterFeedback(willPause ? "pause" : "play", willPause ? "已暂停" : "继续播放");
@@ -1185,6 +1267,8 @@ namespace Rialto
         private long _playStarted;
         internal string PlayedItemId { get; private set; }
         internal string PlayedFid { get; private set; }
+        internal string CurrentItemId { get { return _item != null ? _item.Id : null; } }
+        internal string CurrentFid { get { return _file != null ? _file.Fid : null; } }
         internal void BeginPlaybackSession()
         {
             PlayedItemId = PlayedFid = null;
@@ -1225,6 +1309,8 @@ namespace Rialto
             ReadTrackChoices();
             _subDelay = 0.0;
             _eofHandled = false;
+            _autoRecoverCount = 0;
+            _autoRecoverWindowStartMs = 0;
             _lastDuration = 0;
             _lastTimePos = 0;
             _lastPausedState = null;
@@ -1246,6 +1332,7 @@ namespace Rialto
             _prevBtn.Visibility = isMultiEp && GetAdjacentEpisode(-1) != null ? Visibility.Visible : Visibility.Collapsed;
             _nextBtn.Visibility = isMultiEp && GetAdjacentEpisode(1) != null ? Visibility.Visible : Visibility.Collapsed;
             if (isMultiEp) _activeSeason = _file.Season ?? item.Season ?? 1;
+            SyncMiniMetadata();
 
             ClosePopups();
             WakeUi();
@@ -1367,11 +1454,14 @@ namespace Rialto
             catch { }
         }
 
-        private async void ReloadCurrentAsync(bool forceRefresh)
+        private async void ReloadCurrentAsync(bool forceRefresh, double? resumeOverrideSec = null)
         {
             CancelNext();
             int gen = ++_loadGeneration;
             _steadyBufferSet = false;
+            _eofHandled = false;
+            if (!string.IsNullOrEmpty(_activeExternalSubPath) && File.Exists(_activeExternalSubPath))
+                _reattachSubPending = true;
             _pollTimer.Interval = TimeSpan.FromMilliseconds(50);
             _mpv.SetSteadyPauseWait(false);
             if(forceRefresh) _playStarted=System.Diagnostics.Stopwatch.GetTimestamp();
@@ -1379,7 +1469,9 @@ namespace Rialto
             chooseAudio=chooseSub=true;
             _isLoadingMedia = true;
             _errorOverlay.Visibility = Visibility.Collapsed;
-            ShowLoading(Is115Current() ? "正在从 115 获取高清视频流…" : "正在获取高清视频流…");
+            ShowLoading(resumeOverrideSec.HasValue
+                ? "检测到视频流中断，正在自动续连…"
+                : (Is115Current() ? "正在从 115 获取高清视频流…" : "正在获取高清视频流…"));
 
             try
             {
@@ -1425,11 +1517,19 @@ namespace Rialto
 
                 // Compute resume position
                 double startSec = 0;
-                var saved = _store.GetFileProgress(_item.Id, _file.Fid);
-                if (saved != null && saved.Resumable)
+                if (resumeOverrideSec.HasValue && resumeOverrideSec.Value > 2)
                 {
-                    startSec = saved.Time;
-                    ShowToast("已从 " + FmtTime(startSec) + " 继续播放");
+                    startSec = resumeOverrideSec.Value;
+                    ShowToast("正在从 " + FmtTime(startSec) + " 续连播放");
+                }
+                else
+                {
+                    var saved = _store.GetFileProgress(_item.Id, _file.Fid);
+                    if (saved != null && saved.Resumable)
+                    {
+                        startSec = saved.Time;
+                        ShowToast("已从 " + FmtTime(startSec) + " 继续播放");
+                    }
                 }
 
                 _urlReadyMs = StartupMs();
@@ -1698,26 +1798,7 @@ namespace Rialto
                 int upStatus = LocalStreamProxy.Instance.LastUpstreamStatus;
                 string upErr = LocalStreamProxy.Instance.LastUpstreamError ?? "";
                 _store.Log("PlaybackEndError: " + mpvErr + " | upStatus=" + upStatus + " | upErr=" + upErr + " | warm=" + _warmStart + " | res=" + (_currentVariant != null ? _currentVariant.Resolution : ""));
-                if (upStatus == 412)
-                {
-                    mpvErr = (Is115Current() ? "115 网盘" : "夸克网盘")
-                        + "当前触发临时风控拦截（HTTP 412），常见于多端同时使用或短时间高频请求。请暂停另一端并静置几分钟，或重新扫码登录后重试。";
-                }
-                else if (upStatus == 401 || upStatus == 403)
-                {
-                    mpvErr = (Is115Current() ? "115 网盘" : "夸克网盘")
-                        + "直链鉴权已失效（HTTP " + upStatus + "），请点击「重新加载」或在设置中重新登录。";
-                }
-                else if (upStatus == 429 || upStatus == 503)
-                {
-                    mpvErr = (Is115Current() ? "115 网盘" : "夸克网盘")
-                        + "当前并发限流（HTTP " + upStatus + "），请稍等几秒后点击「重新加载」。";
-                }
-                else if (!string.IsNullOrEmpty(upErr))
-                {
-                    mpvErr = mpvErr + "\n（上游异常：" + upErr + "）";
-                }
-                ShowError(mpvErr);
+                ShowError(FormatPlaybackError(mpvErr));
                 return;
             }
 
@@ -1757,6 +1838,7 @@ namespace Rialto
                 _lastPausedState = paused;
                 if (paused) WakeUi();
                 _playBtn.Content = CinemaTheme.MakeIcon(paused ? "play" : "pause", 22, CinemaTheme.BgBrush);
+                SyncMiniPlayIcon(paused);
             }
 
             // Live resolution badge from mpv video-params
@@ -1764,14 +1846,18 @@ namespace Rialto
             {
                 string tag = _currentVariant != null ? _currentVariant.ShortLabel : "";
                 _resBadge.Text = (tag.Length > 0 ? tag + " · " : "") + vw + "×" + vh;
+                SyncMiniAspectIfNeeded();
             }
 
             bool endOfStream=_mpv.IsEofReached();
+            bool nearRealEnd = IsNearRealEnd(pos > 0 ? pos : _lastTimePos, _lastDuration);
+            bool trueEof = endOfStream && nearRealEnd;
+            bool prematureEof = endOfStream && !nearRealEnd && _lastDuration > 30 && (_lastTimePos > 2 || pos > 2);
             if (metrics.State==PlaybackMetrics.Phase.Switching && _loadingOverlay.Visibility!=Visibility.Visible &&
                 playbackReady && !buffering && !_isLoadingMedia && !switchPending)
                 metrics.Interrupt(NowMs(),PlaybackMetrics.Phase.Loading);
             metrics.Sample(NowMs(),pos,cache,dur,playbackReady,paused,buffering,
-                _isDraggingSeek,endOfStream,seeking);
+                _isDraggingSeek,trueEof,seeking);
             if (!_steadyBufferSet && metrics.PlayingMs >= 3000)
             {
                 _steadyBufferSet = true;
@@ -1832,10 +1918,40 @@ namespace Rialto
                 _seekBuffered.Width = trackW * bufPct;
                 _seekKnob.Margin = new Thickness(Math.Max(0, Math.Min(trackW - 14, trackW * pct - 7)), 0, 0, 0);
             }
+            SyncMiniTimeline(pos, cache);
 
             // Periodically save progress every 5s
             long now = JsonHelper.NowMs();
-            bool atEnd=endOfStream && _lastDuration>10;
+            bool atEnd = trueEof;
+            if (prematureEof && !_eofHandled)
+            {
+                double resumePos = pos > 2 ? pos : _lastTimePos;
+                if (_item != null && _file != null && resumePos > 2 && _lastDuration > 30)
+                    _store.SaveProgress(_item.Id, _file.Fid, resumePos, _lastDuration);
+
+                if (now - _autoRecoverWindowStartMs > 60000)
+                {
+                    _autoRecoverWindowStartMs = now;
+                    _autoRecoverCount = 0;
+                }
+                int upStatus = LocalStreamProxy.Instance.LastUpstreamStatus;
+                string upErr = LocalStreamProxy.Instance.LastUpstreamError ?? "";
+                _store.Log("PrematureEOF pos=" + Math.Round(resumePos, 1) + "/" + Math.Round(_lastDuration, 1)
+                    + " | upStatus=" + upStatus + " | upErr=" + upErr + " | attempt=" + (_autoRecoverCount + 1));
+
+                if (_autoRecoverCount < 2 && upStatus != 412)
+                {
+                    _autoRecoverCount++;
+                    _eofHandled = true;
+                    ReloadCurrentAsync(true, resumePos);
+                    return;
+                }
+                _eofHandled = true;
+                HideLoading();
+                _playStarted = 0;
+                ShowError(FormatPlaybackError("视频流在中途意外中断（" + FmtTime(resumePos) + "），自动续连未成功"));
+                return;
+            }
             if (!atEnd && _item != null && _file != null && _lastDuration > 30 && pos > 5 && now - _lastProgressSaveMs >= 5000)
             {
                 _lastProgressSaveMs = now;
@@ -1878,6 +1994,7 @@ namespace Rialto
             bool isOff = _muted || _volume <= 0.1;
             UpdateVolumeLabel();
             _muteBtn.Content = CinemaTheme.MakeIcon(isOff ? "volumeOff" : "volume", 18, CinemaTheme.TextBrush);
+            SyncMiniVolumeControls();
         }
 
         public void UpdateFullscreenIcon()
@@ -2586,7 +2703,12 @@ namespace Rialto
             foreach (var cs in displaySubs)
             {
                 var lcs = cs;
-                bool active = _subEnabled && _activeCloudSubFid == lcs.Fid && anyActive;
+                bool active = _subEnabled && _activeCloudSubFid == lcs.Fid && !string.IsNullOrEmpty(_activeExternalSubPath) &&
+                    mpvSubs.Any(delegate(MpvTrackInfo t)
+                    {
+                        return t.Selected && t.External &&
+                            string.Equals(t.ExternalFilename, _activeExternalSubPath, StringComparison.OrdinalIgnoreCase);
+                    });
                 string shortName = SafeFileNameWithoutExtension(lcs.Name);
                 string detCloudLang;
                 if (_cloudSubDetectedLang.TryGetValue(lcs.Fid, out detCloudLang) && !string.IsNullOrEmpty(detCloudLang))
@@ -2945,6 +3067,11 @@ namespace Rialto
 
         private void OnRootMouseDown(object sender, MouseButtonEventArgs e)
         {
+            if (_isMiniMode)
+            {
+                OnMiniRootMouseDown(e);
+                return;
+            }
             // Ignore clicks inside bars, stats card, or popups
             if ((nextPanel != null && nextPanel.IsMouseOver) || volumePanel.IsMouseOver || _topBar.IsMouseOver || _bottomBar.IsMouseOver || _popupContainer.IsMouseOver || _episodeDrawer.IsMouseOver || _errorOverlay.IsMouseOver || _statsCard.IsMouseOver)
                 return;
@@ -2976,7 +3103,8 @@ namespace Rialto
 
         internal void SideBack(){
             if(!string.IsNullOrEmpty(_openPopup)||_episodeDrawerOpen){ClosePopups();return;}
-            var owner=Owner as MainWindow;if(owner!=null)owner.RememberPlayback(_item,_file);
+            if(_isMiniMode){if(_onToggleMiniMode!=null)_onToggleMiniMode();return;}
+            if(_mainOwner!=null)_mainOwner.RememberPlayback(_item,_file);
             ClosePlayer();
         }
         private void OnOverlayKeyDown(object sender, KeyEventArgs e)
@@ -2993,8 +3121,13 @@ namespace Rialto
             {
                 case Key.Escape:
                     e.Handled = true;
-                    if (!string.IsNullOrEmpty(_openPopup) || _episodeDrawerOpen) ClosePopups();
+                    if (_isMiniMode) { if (_onToggleMiniMode != null) _onToggleMiniMode(); }
+                    else if (!string.IsNullOrEmpty(_openPopup) || _episodeDrawerOpen) ClosePopups();
                     else ClosePlayer();
+                    break;
+                case Key.P:
+                    e.Handled = true;
+                    if (_onToggleMiniMode != null) _onToggleMiniMode();
                     break;
                 case Key.Space:
                 case Key.K:
@@ -3023,7 +3156,8 @@ namespace Rialto
                     break;
                 case Key.F:
                     e.Handled = true;
-                    if (_onToggleFullscreen != null) _onToggleFullscreen();
+                    if (_isMiniMode) { if (_onToggleMiniMode != null) _onToggleMiniMode(); }
+                    else if (_onToggleFullscreen != null) _onToggleFullscreen();
                     UpdateFullscreenIcon();
                     break;
                 case Key.M:
@@ -3036,6 +3170,7 @@ namespace Rialto
                     break;
                 case Key.I:
                 case Key.Tab:
+                    if (_isMiniMode) break;
                     e.Handled = true;
                     ToggleStatsOverlay();
                     break;
@@ -3100,6 +3235,12 @@ namespace Rialto
 
         private void SetUiVisible(bool visible)
         {
+            if (_isMiniMode)
+            {
+                _uiVisible = visible;
+                SetMiniHudVisible(visible);
+                return;
+            }
             if (_uiVisible == visible) return;
             _uiVisible = visible;
             if (!visible) { HideVolumePanel(); SetPausePanel(false); }

@@ -115,7 +115,9 @@ namespace Rialto
             public Func<CancellationToken, Task<StreamRefreshResult>> RefreshUrl;
             public readonly SemaphoreSlim RefreshLock = new SemaphoreSlim(1, 1);
             public long LastRefreshMs;
-            public int RefreshCooldownMs = 12000;
+            public long UrlUpdatedAtMs;
+            public int ProactiveRefreshing;
+            public int RefreshCooldownMs = 5000;
             public readonly Dictionary<long, CancellationTokenSource> Speculative = new Dictionary<long, CancellationTokenSource>();
             public readonly Dictionary<long, CancellationTokenSource> DemandSources = new Dictionary<long, CancellationTokenSource>();
             public readonly object CacheLock = new object();
@@ -387,7 +389,8 @@ namespace Rialto
                 DiskDir = diskDir,
                 DiskEnabled = diskOk,
                 TotalSize = knownSize > 0 ? knownSize : -1,
-                RefreshUrl = refreshUrl
+                RefreshUrl = refreshUrl,
+                UrlUpdatedAtMs = JsonHelper.NowMs()
             };
             _entries[token] = entry;
             if (prefetchTail && knownSize > 4L * 1024 * 1024)
@@ -664,7 +667,9 @@ namespace Rialto
                         entry.RemoteUrl = fresh.Url;
                         if (!string.IsNullOrEmpty(fresh.Cookie))
                             entry.Cookie = fresh.Cookie;
-                        entry.LastRefreshMs = JsonHelper.NowMs();
+                        long refreshedAt = JsonHelper.NowMs();
+                        entry.LastRefreshMs = refreshedAt;
+                        Interlocked.Exchange(ref entry.UrlUpdatedAtMs, refreshedAt);
                         return true;
                     }
                 }
@@ -1077,8 +1082,44 @@ namespace Rialto
                                         relOff = offset;
                                         available = await activeRead.AvailableAsync(relOff).ConfigureAwait(false);
                                     }
+                                    // Mid-stream resilience: if a chunk failed (e.g. Quark signed URL expired after ~15 min
+                                    // or transient CDN edge drop), force a fresh URL refresh + fresh socket retry BEFORE
+                                    // closing the TCP stream to mpv (which would otherwise cause premature mid-movie EOF).
+                                    for (int recover = 0; available <= (offset - activeBase) && recover < 2 && !ct.IsCancellationRequested; recover++)
+                                    {
+                                        if (hedgeCts != null)
+                                        {
+                                            CancelAndDisposeLater(hedgeCts, hedgeTask);
+                                            hedgeCts = null;
+                                            hedgeTask = null;
+                                            bgHedgeRead = null;
+                                        }
+                                        string failedUrl = entry.RemoteUrl;
+                                        bool refreshed = await TryRefreshUrlAsync(entry, failedUrl, ct).ConfigureAwait(false);
+                                        if (!refreshed)
+                                        {
+                                            int waitMs = IsThrottled(entry) ? 1200 : (recover == 0 ? 350 : 800);
+                                            try { await Task.Delay(waitMs, ct).ConfigureAwait(false); } catch { break; }
+                                        }
+                                        if (ct.IsCancellationRequested) break;
+                                        var retryRead = new ChunkRead();
+                                        int retryBase = offset;
+                                        retryRead.Complete = FetchRangeBytesAsync(entry, chunkStart + retryBase, chunkEnd, retryRead, _readerSlots, ct, true, false);
+                                        int rAvail = await retryRead.AvailableAsync(0).ConfigureAwait(false);
+                                        if (rAvail > 0)
+                                        {
+                                            activeRead = retryRead;
+                                            activeBase = retryBase;
+                                            available = rAvail;
+                                            rateWindowStartMs = JsonHelper.NowMs();
+                                            rateWindowBytes = 0;
+                                            break;
+                                        }
+                                    }
                                     if (available <= (offset - activeBase))
                                     {
+                                        if (string.IsNullOrEmpty(LastUpstreamError))
+                                            RecordUpstreamError(0, "Chunk " + chunkIdx + " read failed at offset " + pos);
                                         if (!headersSent)
                                             await WriteErrorAsync(net, 502, "Upstream Read Failed").ConfigureAwait(false);
                                         return;
@@ -1946,10 +1987,34 @@ namespace Rialto
             finally { source.Dispose(); }
         }
 
+        private void MaybeProactiveRefresh(StreamEntry entry)
+        {
+            if (entry == null || entry.RefreshUrl == null || entry.Cts.IsCancellationRequested) return;
+            long ageMs = JsonHelper.NowMs() - Interlocked.Read(ref entry.UrlUpdatedAtMs);
+            if (ageMs < 9L * 60 * 1000) return;
+            if (Interlocked.CompareExchange(ref entry.ProactiveRefreshing, 1, 0) != 0) return;
+            string snap = entry.RemoteUrl;
+            Task.Run(async delegate
+            {
+                try
+                {
+                    bool ok = await TryRefreshUrlAsync(entry, snap, entry.Cts.Token).ConfigureAwait(false);
+                    if (!ok)
+                    {
+                        // Back off 60s before next proactive check so a transient API hiccup never spams RefreshUrl.
+                        Interlocked.Exchange(ref entry.UrlUpdatedAtMs, JsonHelper.NowMs() - 8L * 60 * 1000);
+                    }
+                }
+                catch { }
+                finally { Interlocked.Exchange(ref entry.ProactiveRefreshing, 0); }
+            });
+        }
+
         private async Task<byte[]> FetchRangeBytesAsync(StreamEntry entry, long start, long end, ChunkRead read, SemaphoreSlim slots, CancellationToken ct, bool freshConnection = false, bool isSpeculative = false)
         {
             long expectedLen = end - start + 1;
             if (expectedLen <= 0) return null;
+            MaybeProactiveRefresh(entry);
 
             bool gotSlot = false;
             try
@@ -1958,6 +2023,7 @@ namespace Rialto
                 gotSlot = true;
                 var buf = read.Data = new byte[(int)expectedLen];
                 int totalRead = 0;
+                int progressBonus = 0;
 
                 for (int attempt = 0; attempt < MAX_CHUNK_ATTEMPTS; attempt++)
                 {
@@ -1967,6 +2033,7 @@ namespace Rialto
                     string urlSnap = entry.RemoteUrl;
                     bool needRefreshOnError = false;
                     bool useFresh = freshConnection || attempt > 0;
+                    int beforeAttemptBytes = totalRead;
                     try
                     {
                         using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
@@ -2036,14 +2103,26 @@ namespace Rialto
 
                                         if (totalRead == expectedLen)
                                             return buf;
+                                        if (totalRead > beforeAttemptBytes && progressBonus < 2)
+                                        {
+                                            progressBonus++;
+                                            attempt = Math.Max(0, attempt - 1);
+                                        }
                                         shouldRetry = (attempt + 1 < MAX_CHUNK_ATTEMPTS && !ct.IsCancellationRequested);
                                     }
                                 }
                             }
                         }
                     }
-                    catch
+                    catch (Exception ex)
                     {
+                        if (!isSpeculative && !ct.IsCancellationRequested)
+                            RecordUpstreamError(0, "Chunk " + FormatExceptionShort(ex) + " range=" + (start + totalRead) + "-" + end);
+                        if (totalRead > beforeAttemptBytes && progressBonus < 2)
+                        {
+                            progressBonus++;
+                            attempt = Math.Max(0, attempt - 1);
+                        }
                         if (ct.IsCancellationRequested || attempt + 1 >= MAX_CHUNK_ATTEMPTS) return null;
                         shouldRetry = true;
                         needRefreshOnError = (attempt >= 1);
