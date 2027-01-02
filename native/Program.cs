@@ -24,6 +24,8 @@ namespace Rialto
         public static int Main(string[] args)
         {
             try { SetProcessDPIAware(); } catch { }
+            // Prevent .NET Framework 4.8 from popping up ghost tooltips on controls that retain keyboard focus.
+            try { AppContext.SetSwitch("Switch.UseLegacyToolTipDisplay", true); } catch { }
 
             // Multicore JIT: parallelizes startup method compilation across CPU cores from run 2 onward.
             try

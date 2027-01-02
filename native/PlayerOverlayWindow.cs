@@ -332,11 +332,13 @@ namespace Rialto
 
             _infoToggleBtn = CinemaTheme.CreateGlassButton("信息", "info", 34, 12.5);
             _infoToggleBtn.Margin = new Thickness(0, 0, 8, 0);
+            _infoToggleBtn.Focusable = false;
             _infoToggleBtn.ToolTip = "播放诊断与实时码率 (I)";
             _infoToggleBtn.Click += delegate { ToggleStatsOverlay(); };
             topRight.Children.Add(_infoToggleBtn);
 
             _epToggleBtn = CinemaTheme.CreateGlassButton("选集", "list", 34, 13);
+            _epToggleBtn.Focusable = false;
             _epToggleBtn.Visibility = Visibility.Collapsed;
             _epToggleBtn.Click += delegate { ToggleEpisodeDrawer(); };
             topRight.Children.Add(_epToggleBtn);
@@ -972,6 +974,11 @@ namespace Rialto
                 if(e.ChangedButton==MouseButton.XButton1){e.Handled=true;SideBack();}
             };
             Drop += OnSubtitleDrop;
+            AddHandler(ToolTipService.ToolTipOpeningEvent, new ToolTipEventHandler(delegate(object s, ToolTipEventArgs e)
+            {
+                var fe = e.OriginalSource as FrameworkElement;
+                if (!_uiVisible || fe == null || !fe.IsMouseOver) e.Handled = true;
+            }), true);
 
             /* ---------------- TIMERS ---------------- */
             _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
@@ -3301,7 +3308,7 @@ namespace Rialto
             }
             if (_uiVisible == visible) return;
             _uiVisible = visible;
-            if (!visible) { HideVolumePanel(); SetPausePanel(false); }
+            if (!visible) { HideVolumePanel(); SetPausePanel(false); Keyboard.ClearFocus(); }
             _topBar.IsHitTestVisible = visible;
             _bottomArea.IsHitTestVisible = visible;
             var dur = Liquid.Duration(visible ? Liquid.EnterMs : 210);
